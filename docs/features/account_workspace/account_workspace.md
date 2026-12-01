@@ -102,7 +102,9 @@ each with its own token, registry entry, and Mutagen session.
    `cinna login` gives, minus the browser. A bare token reuses the stored
    platform URL.
 3. The new token must be for the **same account**: a different platform origin,
-   or a different `sub` on the token, is refused (exit 11) and nothing is written.
+   or a different `owner_id` on the token, is refused (exit 11) and nothing is
+   written. The token's `sub` is not compared: the platform mints a new token
+   row, and so a new `sub`, on every exchange.
 4. Child tokens are not touched; `cinna doctor` re-mints expired ones as usual.
 
 ### Driven by Cinna Desktop (no terminal)
@@ -126,8 +128,9 @@ each with its own token, registry entry, and Mutagen session.
    `not_an_account_workspace`, …) · `2` bad invocation.
 5. Later the desktop runs `cinna account set-token "<setup_command>" --no-input
    --json` to refresh silently, and `cinna account status --json` to read token
-   validity, synced agents, context-package freshness and whether the installed
-   cinna-cli matches the version the platform pins.
+   validity, the owning account (`account.id`, read from the token even when it
+   has expired), synced agents, context-package freshness and whether the
+   installed cinna-cli matches the version the platform pins.
 
 ### Discover and attach agents
 1. `cinna account agents` lists the agents the account can access — name + id,

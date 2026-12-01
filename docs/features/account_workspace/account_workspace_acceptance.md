@@ -357,7 +357,10 @@ the silent-secret and scope-drift bugs live.
   cinna doctor --dry-run
   ```
 - **Expected:** exactly one JSON line with `result`, `workspace`,
-  `platform_url`, `frontend_url`, `machine_name`, `active_workspace`
+  `platform_url`, `frontend_url`, `machine_name`, `account` (`{id}` — the
+  token's `owner_id`, present even with an expired token or the platform down;
+  `email` only if the platform returns one; the key is absent, not `null`, for a
+  token without `owner_id`), `active_workspace`
   (`{id,name}` or `null`), `token` (`valid|expired|unreachable`),
   `synced_agents`, `agents[]`, `context_package{local,remote,state}` and
   `cli{installed,required,state}`. When the platform publishes

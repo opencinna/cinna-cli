@@ -441,11 +441,16 @@ def context_package_hint(state: str) -> str | None:
 # ── Token probe ─────────────────────────────────────────────────────────────
 
 
-def probe_account_token(config: AccountConfig) -> str:
+def probe_account_token(config: AccountConfig, identity: dict | None = None) -> str:
     """Classify the stored account token: valid / expired / unreachable.
 
     Same pattern as the per-agent ``_probe_token_statuses`` — a cheap
     authenticated GET; 2xx → valid, 401 → expired, anything else → unreachable.
+
+    When ``identity`` is given and the probe answers 2xx with an
+    ``account: {email}`` object, the email is stored in it under ``"email"``.
+    Core's ``/cli/account/agents`` listing does not carry one today, so this is
+    read only when present and never makes the probe fail.
     """
     platform_url = config.platform_url.rstrip("/")
     if not platform_url or not config.account_token:
@@ -462,8 +467,38 @@ def probe_account_token(config: AccountConfig) -> str:
     if response.status_code == 401:
         return "expired"
     if 200 <= response.status_code < 300:
+        if identity is not None:
+            email = _probe_account_email(response)
+            if email:
+                identity["email"] = email
         return "valid"
     return "unreachable"
+
+
+def _probe_account_email(response) -> str | None:
+    """The ``account.email`` of a probe response body, or None — any shape
+    that is not a JSON object with a non-empty string there yields None."""
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    account = body.get("account") if isinstance(body, dict) else None
+    email = account.get("email") if isinstance(account, dict) else None
+    return email if isinstance(email, str) and email.strip() else None
+
+
+def _account_identity(token: str | None, email: str | None = None) -> dict | None:
+    """The ``account`` object of ``account status --json``: the token's
+    ``owner_id`` claim (a local, unverified read — present even when the token
+    is expired or the platform is unreachable) plus the probe's email when it
+    returned one. None when the token carries no readable ``owner_id``."""
+    owner_id = _token_owner_id(token)
+    if not owner_id:
+        return None
+    identity = {"id": owner_id}
+    if email:
+        identity["email"] = email
+    return identity
 
 
 # ── Browser re-auth (device authorization flow) ─────────────────────────────
@@ -1068,9 +1103,12 @@ def _account_result_fields(
 def _jwt_claims(token: str) -> dict | None:
     """Best-effort, *unverified* decode of a JWT's payload segment.
 
-    Used only to compare the ``sub`` of the stored and the freshly exchanged
-    account token — the CLI never trusts these claims for anything else, and
-    a token that is not a JWT simply yields ``None`` (no comparison).
+    Used only to read the ``owner_id`` claim (the owning user's id): to compare
+    the stored and the freshly exchanged account token, and to name the account
+    in ``account status --json``. Never ``sub`` — core puts the CLI token row id
+    there, a fresh one per mint, so it names a token, not an account. The CLI
+    never trusts these claims for anything else, and a token that is not a JWT
+    simply yields ``None`` (no comparison, no account id).
     """
     import base64
 
@@ -1083,6 +1121,14 @@ def _jwt_claims(token: str) -> dict | None:
     except Exception:
         return None
     return data if isinstance(data, dict) else None
+
+
+def _token_owner_id(token: str | None) -> str | None:
+    """The ``owner_id`` claim of a JWT-shaped token, or None."""
+    if not token:
+        return None
+    owner_id = (_jwt_claims(token) or {}).get("owner_id")
+    return owner_id if isinstance(owner_id, str) and owner_id else None
 
 
 def _same_origin(a: str, b: str) -> bool:
@@ -1100,8 +1146,9 @@ def run_account_set_token(setup_input: str) -> None:
     active user workspace, the machine name, ``context/`` and the children
     under ``agents/`` are untouched — the same in-place contract ``cinna
     login`` gives. Refuses to write when the new token is for a different
-    account (platform origin differs, or both tokens carry a ``sub`` claim
-    and they differ) — exit 11, ``account_mismatch``.
+    account (platform origin differs, or both tokens carry an ``owner_id``
+    claim and they differ) — exit 11, ``account_mismatch``. ``sub`` is not
+    compared: core mints a new token row, and so a new ``sub``, every time.
     """
     total = 2
     account_root = find_account_root()
@@ -1127,9 +1174,9 @@ def run_account_set_token(setup_input: str) -> None:
             f"workspace ({account_cfg.platform_url}). Run 'cinna account setup' "
             f"in a new directory to connect it."
         )
-    old_sub = (_jwt_claims(account_cfg.account_token) or {}).get("sub")
-    new_sub = (_jwt_claims(payload["account_token"]) or {}).get("sub")
-    if old_sub and new_sub and old_sub != new_sub:
+    old_owner = _token_owner_id(account_cfg.account_token)
+    new_owner = _token_owner_id(payload["account_token"])
+    if old_owner and new_owner and old_owner != new_owner:
         raise AccountMismatchError(
             "Token belongs to a different account than this workspace. "
             "Run 'cinna account setup' in a new directory to connect it."
@@ -1356,19 +1403,24 @@ def run_account_status() -> None:
     account_root = find_account_root()
     account_cfg = load_account_config(account_root)
 
+    probed: dict = {}
     with console.spinner("Checking token..."):
-        token_status = probe_account_token(account_cfg)
+        token_status = probe_account_token(account_cfg, identity=probed)
+    account_identity = _account_identity(account_cfg.account_token, probed.get("email"))
 
     children = list_child_workspaces(account_root)
     pkg_state, pkg_local, pkg_remote = context_package_status(account_cfg, account_root)
     cli_status = cli_version_status(account_cfg.platform_url)
 
     if console.json_mode:
+        # ``account`` is omitted, never null, when the token names no owner.
+        identity_field = {"account": account_identity} if account_identity else {}
         console.emit_result(
             workspace=str(account_root),
             platform_url=account_cfg.platform_url,
             frontend_url=account_cfg.frontend_url,
             machine_name=account_cfg.machine_name,
+            **identity_field,
             active_workspace=(
                 {
                     "id": account_cfg.user_workspace_id,
@@ -1403,6 +1455,8 @@ def run_account_status() -> None:
     table.add_row("Platform", account_cfg.platform_url)
     table.add_row("Frontend", account_cfg.frontend_url)
     table.add_row("Machine", account_cfg.machine_name)
+    if account_identity:
+        table.add_row("Account", account_identity.get("email") or account_identity["id"])
     table.add_row("Account root", str(account_root))
     if account_cfg.user_workspace_id:
         ws_label = account_cfg.user_workspace_name or account_cfg.user_workspace_id

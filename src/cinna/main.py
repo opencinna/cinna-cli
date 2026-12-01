@@ -377,8 +377,9 @@ def account_status():
     """Show account workspace info and account token validity.
 
     With ``--json`` the summary is a single ``{"result": "ok", …}`` line
-    (platform / frontend URLs, machine name, token state, synced agents,
-    context-package and cinna-cli version freshness).
+    (platform / frontend URLs, machine name, the owning ``account`` id read from
+    the token, token state, synced agents, context-package and cinna-cli version
+    freshness).
     """
     from cinna.account import run_account_status
 

@@ -140,12 +140,15 @@ Related (documented here as integration points): `cinna agent sync` →
 - `src/cinna/account.py:run_account_set_token()` — `find_account_root()` →
   `parse_account_setup_input(…, fallback_platform_url=<stored>/api)` →
   exchange under the **stored** `machine_name` → `_same_origin()` check on
-  `platform_url` and `_jwt_claims()` `sub` comparison (both raise
+  `platform_url` and `_token_owner_id()` `owner_id` comparison, skipped when
+  either token lacks one (both raise
   `AccountMismatchError`, 11, before any write) → rewrite `account_token` +
   refreshed `platform_url` / `frontend_url` → `save_account_config()`.
   `user_workspace_*`, `machine_name`, `context/`, children untouched.
 - `src/cinna/account.py:_jwt_claims()` — unverified base64 decode of a JWT
-  payload, only to compare `sub`; opaque tokens yield `None` (no comparison).
+  payload, only to read `owner_id` (`_token_owner_id()`); opaque tokens yield
+  `None` (no comparison, no account id). Never `sub`: core's `create_cli_jwt`
+  puts the CLI token row id there, a fresh uuid per mint.
 - `src/cinna/account.py:_account_result_fields()` — the shared `--json` final
   line of setup / set-token (`workspace`, `platform_url`, `frontend_url`,
   `machine_name`, `context_package: ok|failed|skipped`).
@@ -165,7 +168,8 @@ Related (documented here as integration points): `cinna agent sync` →
   row with the local checkout from `list_child_workspaces()`.
 - `src/cinna/account.py:run_account_status()` — `probe_account_token()` +
   `context_package_status()` + `cli_version_status()`; in JSON mode emits the
-  single `result` line (`token`, `active_workspace`, `synced_agents`, `agents[]`,
+  single `result` line (`account{id,email?}`, `token`, `active_workspace`,
+  `synced_agents`, `agents[]`,
   `context_package{local,remote,state}`, `cli{installed,required,state}`) and
   returns; otherwise the Rich table + `_synced_agents_table()` +
   `_print_token_reauth_hint()` (which now names `cinna account set-token` next
@@ -278,7 +282,7 @@ All consumed by `src/cinna/client.py:AccountClient` with the account token
   `platform_url`, `frontend_url`, `machine_name`. Used by both `account setup`
   and `account set-token`; the CLI relies on the response being identical for a
   first and a repeat exchange (no `user`/owner field is required — the
-  same-account check works from the origin and the token's own `sub`).
+  same-account check works from the origin and the token's own `owner_id`).
 - `GET /.well-known/cinna-desktop` (unauthenticated, platform origin) — the
   desktop discovery document; `local_dev.cinna_cli_version` is the cinna-cli
   pin (`src/cinna/cli_version.py:fetch_required_cli_version()`). Absent block,
@@ -323,10 +327,18 @@ All consumed by `src/cinna/client.py:AccountClient` with the account token
 - **Absolute `--dir` is used as is, parents created** — `resolve_account_dir()`;
   the `workspace` reported in JSON is the path the caller passed.
   (`tests/test_onboarding.py:test_setup_absolute_dir_used_as_is_and_parents_created`)
-- **`set-token` never rebinds** — the origin / `sub` checks precede the write;
+- **`set-token` never rebinds** — the origin / `owner_id` checks precede the write;
   on mismatch `account.json` is byte-identical afterwards.
   (`tests/test_onboarding.py:test_account_set_token_platform_mismatch_exits_11`,
-  `test_account_set_token_subject_mismatch_exits_11`)
+  `test_account_set_token_owner_mismatch_exits_11`; a same-owner refresh with a
+  new `sub` passes, `test_account_set_token_same_owner_new_sub_succeeds`)
+- **`account status --json` names the account** — `_account_identity()`:
+  `account.id` is the token's `owner_id` claim, a local read present for valid,
+  expired and unreachable tokens; `account.email` only when the probe's 2xx body
+  carries `account.email` (core's `GET /cli/account/agents` does not today, so it
+  is normally absent); no `account` key, never `null`, without an `owner_id`.
+  (`tests/test_onboarding.py:test_status_json_account_id_*`,
+  `test_status_json_no_account_key_without_owner_id`)
 - **`set-token` preserves everything but the token** — active user workspace,
   machine name and child configs survive.
   (`tests/test_onboarding.py:test_account_set_token_swaps_token_in_place`)

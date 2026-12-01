@@ -9,6 +9,7 @@ account workspace in place. These tests pin that contract.
 import base64
 import json
 import stat
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,13 +39,29 @@ SETUP_URL = "https://platform.example.com/api/cli-setup/account/TOK"
 SETUP_COMMAND = f"curl -sL {SETUP_URL} | python3 -"
 
 
-def _jwt(sub: str) -> str:
-    """An unsigned JWT-shaped token carrying ``sub`` (never verified)."""
+def _b64(obj) -> str:
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
 
-    def b64(obj):
-        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
 
-    return f"{b64({'alg': 'none'})}.{b64({'sub': sub, 'token_type': 'cli-account'})}.sig"
+def _jwt(owner_id: str, sub: str | None = None) -> str:
+    """An unsigned, core-shaped account JWT (never verified).
+
+    Like core's ``create_cli_jwt``: ``owner_id`` is the user, ``sub`` is the
+    CLI token row id — a fresh uuid per mint unless the test pins one.
+    """
+    claims = {
+        "sub": sub or str(uuid.uuid4()),
+        "agent_id": None,
+        "owner_id": owner_id,
+        "token_type": "cli-account",
+        "exp": 4102444800,
+    }
+    return f"{_b64({'alg': 'none'})}.{_b64(claims)}.sig"
+
+
+def _jwt_without_owner(sub: str) -> str:
+    """A JWT carrying only ``sub`` — no readable account owner."""
+    return f"{_b64({'alg': 'none'})}.{_b64({'sub': sub, 'token_type': 'cli-account'})}.sig"
 
 
 def _payload(**overrides) -> dict:
@@ -293,10 +310,11 @@ def test_account_set_token_swaps_token_in_place(
     child = account_root / "agents" / "crm"
     (child / ".cinna").mkdir(parents=True)
     (child / ".cinna" / "config.json").write_text('{"cli_token": "child"}')
+    fresh = _jwt("user-1")  # same owner, new token row (new sub), as core mints
     mock_post.return_value = httpx.Response(
         200,
         json=_payload(
-            account_token=_jwt("user-1") + "new",
+            account_token=fresh,
             frontend_url="https://ui2.example.com",
             machine_name="laptop",
         ),
@@ -311,7 +329,7 @@ def test_account_set_token_swaps_token_in_place(
     assert mock_post.call_args[0][0] == SETUP_URL
 
     cfg = load_account_config(account_root)
-    assert cfg.account_token == _jwt("user-1") + "new"
+    assert cfg.account_token == fresh
     assert cfg.frontend_url == "https://ui2.example.com"
     assert cfg.platform_url == account_cfg.platform_url
     assert cfg.machine_name == "laptop"
@@ -355,15 +373,66 @@ def test_account_set_token_platform_mismatch_exits_11(
 
 
 @patch("cinna.account.httpx.post")
-def test_account_set_token_subject_mismatch_exits_11(
+def test_account_set_token_same_owner_new_sub_succeeds(
+    mock_post, runner, account_root, account_cfg, monkeypatch
+):
+    """Core mints a new token row, so a new ``sub``, on every exchange; the
+    owner is what names the account. A refresh must not read as a mismatch."""
+    account_cfg.account_token = _jwt("user-1", sub="token-row-1")
+    save_account_config(account_cfg, account_root)
+    monkeypatch.chdir(account_root)
+    fresh = _jwt("user-1", sub="token-row-2")
+    mock_post.return_value = httpx.Response(200, json=_payload(account_token=fresh))
+    result = runner.invoke(cli, ["account", "set-token", SETUP_COMMAND, "--json"])
+    assert result.exit_code == 0, result.output
+    assert _json_lines(result)[-1]["result"] == "ok"
+    assert load_account_config(account_root).account_token == fresh
+
+
+@patch("cinna.account.httpx.post")
+def test_account_set_token_owner_mismatch_exits_11(
     mock_post, runner, account_root, account_cfg, monkeypatch
 ):
     monkeypatch.chdir(account_root)
     mock_post.return_value = httpx.Response(200, json=_payload(account_token=_jwt("user-2")))
+    result = runner.invoke(cli, ["account", "set-token", SETUP_COMMAND, "--json"])
+    assert result.exit_code == EXIT_ACCOUNT_MISMATCH
+    final = _json_lines(result)[-1]
+    assert final["code"] == "account_mismatch"
+    assert "different account" in final["detail"]
+    assert load_account_config(account_root).account_token == account_cfg.account_token
+
+
+@patch("cinna.account.httpx.post")
+def test_account_set_token_owner_mismatch_same_sub_exits_11(
+    mock_post, runner, account_root, account_cfg, monkeypatch
+):
+    """A matching ``sub`` does not vouch for the account; ``owner_id`` decides."""
+    account_cfg.account_token = _jwt("user-1", sub="token-row-1")
+    save_account_config(account_cfg, account_root)
+    monkeypatch.chdir(account_root)
+    mock_post.return_value = httpx.Response(
+        200, json=_payload(account_token=_jwt("user-2", sub="token-row-1"))
+    )
     result = runner.invoke(cli, ["account", "set-token", SETUP_COMMAND])
     assert result.exit_code == EXIT_ACCOUNT_MISMATCH
-    assert "different account" in result.output
     assert load_account_config(account_root).account_token == account_cfg.account_token
+
+
+@patch("cinna.account.httpx.post")
+def test_account_set_token_missing_owner_skips_account_check(
+    mock_post, runner, account_root, account_cfg, monkeypatch
+):
+    """A stored token without ``owner_id`` (different ``sub`` too) leaves only
+    the origin check; the refresh goes through."""
+    account_cfg.account_token = _jwt_without_owner("token-row-1")
+    save_account_config(account_cfg, account_root)
+    monkeypatch.chdir(account_root)
+    fresh = _jwt("user-2", sub="token-row-2")
+    mock_post.return_value = httpx.Response(200, json=_payload(account_token=fresh))
+    result = runner.invoke(cli, ["account", "set-token", SETUP_COMMAND])
+    assert result.exit_code == 0, result.output
+    assert load_account_config(account_root).account_token == fresh
 
 
 @patch("cinna.account.httpx.post")
@@ -649,6 +718,7 @@ def test_status_json(_probe, _pkg, mock_cli, runner, account_root, monkeypatch):
         "platform_url": "https://platform.example.com",
         "frontend_url": "https://ui.example.com",
         "machine_name": "laptop",
+        "account": {"id": "user-1"},
         "active_workspace": {"id": "ws-1", "name": "Sales"},
         "token": "valid",
         "synced_agents": 1,
@@ -680,9 +750,134 @@ def test_status_json_expired_token_is_still_ok_result(
     assert result.exit_code == 0, result.output
     final = _json_lines(result)[-1]
     assert final["token"] == "expired"
+    assert final["account"] == {"id": "user-1"}
     assert final["active_workspace"] is None
     assert final["synced_agents"] == 0
     assert final["cli"]["state"] == "unknown"
+
+
+class _ProbeResponse:
+    def __init__(self, status_code: int, body=None):
+        self.status_code = status_code
+        self._body = body
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no body")
+        return self._body
+
+
+@pytest.fixture
+def offline_status_extras():
+    """The status command's other platform reads, stubbed so only the token
+    probe (driven through ``httpx.get``) decides the outcome."""
+    with patch(
+        "cinna.account.context_package_status", return_value=("unreachable", None, None)
+    ), patch(
+        "cinna.account.cli_version_status",
+        return_value={"installed": "0.4.0", "required": None, "state": "unknown"},
+    ):
+        yield
+
+
+def _status_json(runner, account_root, monkeypatch, probe) -> dict:
+    monkeypatch.setattr(httpx, "get", probe)
+    monkeypatch.chdir(account_root)
+    result = runner.invoke(cli, ["account", "status", "--json"])
+    assert result.exit_code == 0, result.output
+    lines = _json_lines(result)
+    assert len(lines) == 1
+    return lines[0]
+
+
+def test_status_json_account_id_with_valid_token(
+    runner, account_root, monkeypatch, offline_status_extras
+):
+    """Core's listing carries no email: the account is named by id alone."""
+    final = _status_json(
+        runner, account_root, monkeypatch,
+        lambda *a, **k: _ProbeResponse(200, {"data": [], "count": 0}),
+    )
+    assert final["token"] == "valid"
+    assert final["account"] == {"id": "user-1"}
+
+
+def test_status_json_account_email_when_server_returns_it(
+    runner, account_root, monkeypatch, offline_status_extras
+):
+    final = _status_json(
+        runner, account_root, monkeypatch,
+        lambda *a, **k: _ProbeResponse(
+            200, {"data": [], "count": 0, "account": {"email": "builder@example.com"}}
+        ),
+    )
+    assert final["account"] == {"id": "user-1", "email": "builder@example.com"}
+
+
+@pytest.mark.parametrize(
+    "body", [None, ["not", "an", "object"], {"account": {"email": None}}, {"account": "x"}]
+)
+def test_status_json_unreadable_email_is_omitted(
+    body, runner, account_root, monkeypatch, offline_status_extras
+):
+    final = _status_json(
+        runner, account_root, monkeypatch, lambda *a, **k: _ProbeResponse(200, body)
+    )
+    assert final["token"] == "valid"
+    assert final["account"] == {"id": "user-1"}
+
+
+def test_status_json_account_id_with_expired_token(
+    runner, account_root, monkeypatch, offline_status_extras
+):
+    """A 401 never yields an email, even if the body had one; the id stays."""
+    final = _status_json(
+        runner, account_root, monkeypatch,
+        lambda *a, **k: _ProbeResponse(401, {"account": {"email": "builder@example.com"}}),
+    )
+    assert final["token"] == "expired"
+    assert final["account"] == {"id": "user-1"}
+
+
+def test_status_json_account_id_when_server_unreachable(
+    runner, account_root, monkeypatch, offline_status_extras
+):
+    def offline(*a, **k):
+        raise httpx.ConnectError("offline")
+
+    final = _status_json(runner, account_root, monkeypatch, offline)
+    assert final["token"] == "unreachable"
+    assert final["account"] == {"id": "user-1"}
+
+
+@pytest.mark.parametrize("token", ["opaque-account-token", None])
+def test_status_json_no_account_key_without_owner_id(
+    token, runner, account_root, account_cfg, monkeypatch, offline_status_extras
+):
+    account_cfg.account_token = token or _jwt_without_owner("token-row-1")
+    save_account_config(account_cfg, account_root)
+    final = _status_json(
+        runner, account_root, monkeypatch,
+        lambda *a, **k: _ProbeResponse(
+            200, {"account": {"email": "builder@example.com"}}
+        ),
+    )
+    assert final["token"] == "valid"
+    assert "account" not in final
+
+
+def test_status_human_names_the_account(
+    runner, account_root, monkeypatch, offline_status_extras
+):
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr(
+        httpx, "get",
+        lambda *a, **k: _ProbeResponse(200, {"account": {"email": "builder@example.com"}}),
+    )
+    monkeypatch.chdir(account_root)
+    result = runner.invoke(cli, ["account", "status"])
+    assert result.exit_code == 0, result.output
+    assert "builder@example.com" in result.output
 
 
 def test_json_implies_no_input():
