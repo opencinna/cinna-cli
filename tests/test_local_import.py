@@ -18,6 +18,7 @@ from cinna.local_import import (
     load_export_contract,
     is_excluded,
     load_manifest,
+    copy_tree,
     plan_copy,
     render_requirements,
 )
@@ -260,6 +261,31 @@ def test_plan_copy_never_selects_credentials_or_app_data(tmp_path):
     assert not [f for f in files if f.startswith("app-data/")]
     assert "AGENTS.md" not in files and "CLAUDE.md" not in files
 
+
+
+def test_import_carries_the_three_workspace_dependency_files(tmp_path):
+    """apt list, pip list and setup script are bundle-owned (contract 1.32.0
+    layout roles system_packages / python_dependencies / environment_setup):
+    they travel into the workspace byte-for-byte, the script keeping its mode."""
+    src = make_local_agent(tmp_path)
+    bodies = {
+        "workspace_system_packages.txt": "ffmpeg libxml2=2.9.14  # inline comment\n",
+        "workspace_requirements.txt": "httpx>=0.27\n",
+        "agent_env_setup.sh": "#!/usr/bin/env bash\nset -euo pipefail\n"
+        "python -m playwright install --with-deps chromium\n",
+    }
+    for name, body in bodies.items():
+        (src / name).write_text(body)
+    (src / "agent_env_setup.sh").chmod(0o755)
+
+    files = plan_copy(src, DEFAULT_EXCLUDE)
+    assert set(bodies) <= set(files)
+
+    dest = tmp_path / "dest"
+    copy_tree(src, dest, files)
+    for name, body in bodies.items():
+        assert (dest / name).read_text() == body
+    assert os.access(dest / "agent_env_setup.sh", os.X_OK)
 
 # --- the secret gate (handover §3 acceptance) ------------------------------
 

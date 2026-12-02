@@ -12,7 +12,7 @@ You are working in the **local development copy** of a Cinna Core agent. The wor
 
 ## 1. Mental model
 
-- **Bundle-owned files** (`scripts/`, `docs/`, `webapp/`, `dashboards/`, `knowledge/`, `files/`, `workspace_requirements.txt`, `workspace_system_packages.txt`) are the agent's *source*. They are snapshotted when a new bundle revision is published. Edits here become the next shipped revision.
+- **Bundle-owned files** (`scripts/`, `docs/`, `webapp/`, `dashboards/`, `knowledge/`, `files/`, `workspace_requirements.txt`, `workspace_system_packages.txt`, `agent_env_setup.sh`) are the agent's *source*. They are snapshotted when a new bundle revision is published. Edits here become the next shipped revision.
 - **`app-data/`** is per-user persistent runtime state (per `(user_id, bundle_id)` volume). **Not** part of bundle revisions. Survives `apply-update` and uninstall/reinstall. Your local copy is your *own* developer install's runtime state.
 - **`credentials/`** is backend-managed. Read-only on your side. Never commit, never read in agent output.
 
@@ -70,8 +70,9 @@ workspace/                      # continuously synced with remote /app/workspace
 │   ├── dashboards/             #   component data, written by scripts/schedules (§7b)
 │   └── cache/                  #   disposable caches scripts rebuild on demand
 ├── credentials/                # backend-managed; read-only; never log or echo
+├── workspace_system_packages.txt  # apt packages installed in the remote env
 ├── workspace_requirements.txt  # Python deps installed in the remote env
-└── workspace_system_packages.txt   # apt packages installed in the remote env
+└── agent_env_setup.sh          # post-install steps pip/apt can't express
 mutagen.yml                     # sync rules; customize ignores here
 BUILDING_AGENT.md               # building-mode system prompt from the platform
 CLAUDE.md                       # this file — auto-generated
@@ -101,7 +102,8 @@ Rules of thumb:
 | A live view the owner keeps on a dashboard | `dashboards/<name>/` | A dashboard component: `component.json` + endpoints (or a page). See §7b. |
 | A component's prepared data | `app-data/dashboards/<name>/` | Written by a schedule or the component's `refresh.command`; endpoints read it. |
 | Python dependencies | `workspace_requirements.txt` | Installed in the remote env. See §9. |
-| System (apt) packages | `workspace_system_packages.txt` | Installed in the remote env on env build. |
+| System (apt) packages | `workspace_system_packages.txt` | Installed in the remote env on the next start after it changes. |
+| Post-install steps (browsers, model downloads) | `agent_env_setup.sh` | Runs after apt and pip; idempotent; see §9. |
 | Long-lived runtime output (DB, reports, derived data, run-state files) | `app-data/storage/` | Survives bundle updates and reinstalls. |
 | User uploads at runtime | `app-data/uploads/` (auto-populated) | Read from here, do not write here. |
 | Rebuildable derived caches | `app-data/cache/` | Safe to delete; scripts must be able to rebuild from source. |
@@ -220,7 +222,10 @@ cinna exec pip install <package-name>
 After installing, **persist the dependency** by adding it to `workspace_requirements.txt`. Without that step the package disappears on the next env rebuild.
 
 - **Python deps:** add to `workspace_requirements.txt`. Sync via `cinna exec uv pip install -r workspace_requirements.txt`.
-- **System (apt) packages:** add to `workspace_system_packages.txt`. Applied on env rebuild — coordinate with platform UI.
+- **System (apt) packages:** add to `workspace_system_packages.txt` — several packages per line allowed; `#` comments, also inline after a space; each package a plain name, optionally with `=version`, `:arch` or `/release`.
+- **Post-install steps pip and apt cannot express** (e.g. `python -m playwright install --with-deps chromium`): add the step to `agent_env_setup.sh`, then run `cinna exec bash agent_env_setup.sh` so it works now. It runs as root in `/app/workspace` with bash, must be idempotent (it re-runs often), must not edit the three dependency files or need credentials or plugins, and writes its output to `logs/agent_env_setup.log`. A failure shows the environment as "Action required".
+
+When they apply: the platform installs `workspace_system_packages.txt` (apt), then `workspace_requirements.txt` (pip), then runs `agent_env_setup.sh`, on every new container (create, rebuild, bundle install) and on the next start or resume after any of the three files changes; it may re-run them on other starts. An unchanged start does nothing. The script is skipped when the apt or pip step failed. Each step is stopped after 8 minutes (480 s).
 - Don't install anything locally — there's no local container; local installs drift from prod.
 
 ---
@@ -233,6 +238,7 @@ After installing, **persist the dependency** by adding it to `workspace_requirem
 | Run a script in the remote env | `cinna exec python scripts/main.py` |
 | Run any command in the remote env | `cinna exec <command>` |
 | Install a Python package | `cinna exec uv pip install <pkg>` then add to `workspace_requirements.txt` |
+| Run the setup script now | `cinna exec bash agent_env_setup.sh` |
 | Sync status from another terminal | `cinna sync status` |
 | List conflicts, and compare both copies | `cinna sync conflicts [--diff]` |
 | Talk to the agent to test it (conversation) | `cinna chat "<message>"` |
