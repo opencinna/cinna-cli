@@ -2574,7 +2574,9 @@ def capabilities_search(query: str, kinds: str | None, limit: int | None):
     row prints how to enable it: the CLI command when there is one, otherwise
     the web page. Nothing is installed by searching.
 
-    With --json the server's {data, count, policy, warnings} is printed as is.
+    With --json the server's {data, count, policy, warnings} is printed as is,
+    as one line without a "result" key; an error is still the usual
+    {"result": "error", …} line, so a driver tells them apart by "result".
     """
     from cinna.capabilities import run_capabilities_search
 

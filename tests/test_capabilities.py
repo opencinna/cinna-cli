@@ -219,7 +219,7 @@ def test_hint_catalog_skill_is_cli_command():
 
 def test_hint_quotes_agent_name_with_spaces():
     ctx = SearchContext(mode="agent", frontend_url="https://x", agent_id="a", agent_name="CRM Agent")
-    assert enable_hint(_row(), ctx).startswith('cinna skills install "CRM Agent" ')
+    assert enable_hint(_row(), ctx).startswith("cinna skills install 'CRM Agent' ")
 
 
 def test_hint_plugin_points_at_addons_tab():
@@ -438,7 +438,8 @@ def test_agent_template_advisor_row_is_verbatim():
     text = (TEMPLATES / "CLAUDE.md.template").read_text()
     assert ADVISOR_ROW + "\n" in text
     advise = text[text.index("### Advise before you build"): text.index("## 2. Workspace layout")]
-    assert advise.count("cinna capabilities search") == 1
+    rows = [l for l in advise.splitlines() if l.startswith("|")]
+    assert sum("cinna capabilities search" in l for l in rows) == 1
 
 
 def test_agent_template_step_one_searches_first():
@@ -461,3 +462,17 @@ def test_agent_claude_md_lists_the_mcp_tool(sample_config):
     from cinna.context import _format_mcp_tools
 
     assert "`capabilities_search`" in _format_mcp_tools(sample_config)
+
+
+@respx.mock
+@pytest.mark.parametrize("args", [{"q": "x", "limit": "ten"}, {"q": "x", "limit": 51}, {"q": "y" * 201}, {"q": "  "}])
+def test_proxy_tool_bad_input_is_text_not_exception(account_cfg, args):
+    route = respx.post(PROXY_ROUTE).respond(500)
+    text = _call_tool(_account_server(account_cfg), "capabilities_search", args)
+    assert "rror" in text
+    assert not route.called
+
+
+def test_hint_shell_quotes_agent_name():
+    ctx = SearchContext(mode="agent", frontend_url="https://x", agent_id="a", agent_name='a "b" $c')
+    assert enable_hint(_row(), ctx).startswith("cinna skills install 'a \"b\" $c' ")

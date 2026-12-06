@@ -22,7 +22,7 @@ Treat the agent like a Python project whose entrypoints are scripts under `scrip
 
 The user is usually not an architect. When a row below fires — while they describe a new agent, a new capability or a change — **recommend** the pattern, with the reason in one sentence and the cost in another, then confirm with the recommended option first. Recommend nothing whose trigger has not fired, and record each decision (declined ones too) in `workspace/docs/AGENT_DEVELOPMENT.md`. Section numbers refer to [`./AGENT_DESIGN_PATTERNS.md`](./AGENT_DESIGN_PATTERNS.md), mirrored next to `BUILDING_AGENT.md` once the agent's environment carries it (`cinna agent rebuild-env <agent>` from the account root brings an older environment up to date).
 
-<!-- Copied from AGENT_DESIGN_PATTERNS.md §0 — keep the table rows identical. -->
+<!-- Copied from AGENT_DESIGN_PATTERNS.md §0 — keep the table rows identical, except the "outside system" row, which names `cinna capabilities search` where §0 names the `capabilities_search` tool. -->
 
 | When you notice… | Recommend… (pattern) |
 |---|---|

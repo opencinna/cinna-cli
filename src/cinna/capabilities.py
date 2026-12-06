@@ -72,7 +72,20 @@ def parse_kinds(raw) -> list[str] | None:
     return kinds or None
 
 
-def _check_query(q: str) -> str:
+def check_limit(limit) -> int | None:
+    """``None`` or an int in core's 1..50 (the MCP tool's input is untrusted)."""
+    if limit is None:
+        return None
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        value = 0
+    if not 1 <= value <= MAX_LIMIT:
+        raise CinnaExit(EXIT_USAGE, "usage", f"limit must be an integer from 1 to {MAX_LIMIT}.")
+    return value
+
+
+def check_query(q: str) -> str:
     q = (q or "").strip()
     if not q or len(q) > MAX_QUERY:
         raise CinnaExit(
@@ -145,8 +158,10 @@ def _ref_id(ref: str) -> str:
 
 
 def _shell_word(value: str) -> str:
-    """Quote a name for a copy-pasteable command when it has spaces."""
-    return f'"{value}"' if any(c.isspace() for c in value) else value
+    """Quote a name for a copy-pasteable command when the shell would split or expand it."""
+    import shlex
+
+    return shlex.quote(value)
 
 
 def enable_hint(row: dict, ctx: SearchContext) -> str:
@@ -242,10 +257,12 @@ def format_rows(payload: dict, ctx: SearchContext) -> str:
         if row.get("summary"):
             lines.append(f"   summary: {row['summary']}")
         creds = ((row.get("requires") or {}).get("credentials")) or []
-        if creds:
-            lines.append(
-                "   needs credentials: " + ", ".join(str(c.get("type") or c.get("slot")) for c in creds)
-            )
+        names = [
+            str(c.get("type") or c.get("slot")) if isinstance(c, dict) else str(c)
+            for c in creds
+        ]
+        if names:
+            lines.append("   needs credentials: " + ", ".join(names))
         if row.get("installed_state"):
             lines.append(f"   state: {row['installed_state']}")
         lines.append(f"   enable: {enable_hint(row, ctx)}")
@@ -258,7 +275,7 @@ def run_capabilities_search(
     """`cinna capabilities search` — print the table, or core's JSON verbatim."""
     from rich.table import Table
 
-    q = _check_query(q)
+    q = check_query(q)
     kinds = parse_kinds(kinds_raw)
 
     with console.spinner("Searching capabilities..."):

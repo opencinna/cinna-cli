@@ -224,17 +224,20 @@ def _capabilities_call(search, arguments: dict) -> list[TextContent]:
     tool's text rather than an exception, so the model reads why and moves on
     instead of seeing a bare transport error.
     """
-    from cinna.capabilities import format_rows, parse_kinds
+    from cinna.capabilities import check_limit, check_query, format_rows, parse_kinds
     from cinna.errors import CinnaExit
 
-    q = str(arguments.get("q") or arguments.get("query") or "").strip()
-    limit = arguments.get("limit")
-    logger.info("capabilities_search: q=%r kinds=%r limit=%r", q, arguments.get("kinds"), limit)
+    q = str(arguments.get("q") or arguments.get("query") or "")
+    logger.info(
+        "capabilities_search: q=%r kinds=%r limit=%r",
+        q, arguments.get("kinds"), arguments.get("limit"),
+    )
     try:
-        if not q:
-            return [TextContent(type="text", text="Error: q is required.")]
+        q = check_query(q)
         kinds = parse_kinds(arguments.get("kinds"))
-        payload, ctx = search(q, kinds, int(limit) if limit is not None else None)
+        limit = check_limit(arguments.get("limit"))
+        payload, ctx = search(q, kinds, limit)
+        text = format_rows(payload, ctx)
     except CinnaExit as exc:
         logger.warning("capabilities_search refused: %s", exc.detail)
         return [TextContent(type="text", text=f"Error: {exc.detail}")]
@@ -242,7 +245,7 @@ def _capabilities_call(search, arguments: dict) -> list[TextContent]:
         logger.exception("capabilities_search failed for q=%r", q)
         raise
     logger.info("capabilities_search returned %d rows", len(payload.get("data") or []))
-    return [TextContent(type="text", text=format_rows(payload, ctx))]
+    return [TextContent(type="text", text=text)]
 
 
 def _topic_list(config: CinnaConfig) -> str:
