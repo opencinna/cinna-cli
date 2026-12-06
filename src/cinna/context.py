@@ -403,4 +403,9 @@ def _format_mcp_tools(config: CinnaConfig) -> str:
         topics = ", ".join(t for ks in config.knowledge_sources for t in ks.topics)
         if topics:
             tools.append(f"  Available topics: {topics}")
+    tools.append(
+        "- `capabilities_search` — Search what the account can already enable "
+        "(plugins, skills, connectors, knowledge, agents) before building it; "
+        "same rows as `cinna capabilities search`"
+    )
     return "\n".join(tools)

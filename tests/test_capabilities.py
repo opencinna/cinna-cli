@@ -418,3 +418,46 @@ def test_proxy_tool_rejects_bad_kind_without_calling(account_cfg):
     # The SDK's schema check or the CLI's own parse_kinds: either names the kind.
     assert "widget" in text
     assert not route.called
+
+
+# ─── templates ───────────────────────────────────────────────────────────────
+
+TEMPLATES = Path(__file__).resolve().parents[1] / "src" / "cinna" / "templates"
+
+# Mirrors core's AGENT_DESIGN_PATTERNS.md §0 row (capability discovery p2 plan §9),
+# with the CLI verb in place of the capabilities_search tool. Keep it word for word.
+ADVISOR_ROW = (
+    "| the task needs an outside system, know-how, or work another agent already does "
+    "| check what's available first: `cinna capabilities search \"<system or need>\"` "
+    "(plugins, skills, connectors, knowledge, agents); enable the fit, then build only "
+    "what is missing |"
+)
+
+
+def test_agent_template_advisor_row_is_verbatim():
+    text = (TEMPLATES / "CLAUDE.md.template").read_text()
+    assert ADVISOR_ROW + "\n" in text
+    advise = text[text.index("### Advise before you build"): text.index("## 2. Workspace layout")]
+    assert advise.count("cinna capabilities search") == 1
+
+
+def test_agent_template_step_one_searches_first():
+    text = (TEMPLATES / "CLAUDE.md.template").read_text()
+    steps = text[text.index("## 11. Building a new capability"): text.index("## 12. Scheduled")]
+    assert "\n1. **Search before you build.** `cinna capabilities search" in steps
+    assert "\n13. **Check sync status:**" in steps
+    assert "`cinna capabilities search \"<need>\"" in text  # the §10 command table row
+
+
+def test_account_template_workflow_and_command_row():
+    text = (TEMPLATES / "ACCOUNT_CLAUDE.md.template").read_text()
+    workflow = text[text.index("## Workflow"): text.index("## Creating agents")]
+    assert workflow.index("1. **Search before you build.**") < workflow.index("2. `cinna account agents`")
+    assert "| `cinna capabilities search \"<need>\"" in text
+    assert "capabilities_search" in text
+
+
+def test_agent_claude_md_lists_the_mcp_tool(sample_config):
+    from cinna.context import _format_mcp_tools
+
+    assert "`capabilities_search`" in _format_mcp_tools(sample_config)

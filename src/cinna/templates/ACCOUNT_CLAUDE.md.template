@@ -18,7 +18,7 @@ This account workspace adds the orchestration layer: one credential (the account
 ```
 .cinna/account.json     # account CLI token — do not edit, never commit
 .claude/settings.json   # pre-approves Bash(cinna:*) so cinna commands don't prompt
-.mcp.json               # wires the knowledge_query MCP tool (live platform search)
+.mcp.json               # wires the knowledge_query + capabilities_search MCP tools
 CLAUDE.md               # this file
 context/                # platform knowledge package (see below)
   README.md             #   index — start here
@@ -50,7 +50,7 @@ Each synced agent lands one level deeper than its slug — `agents/<slug>/<subdi
 
 Refresh after platform updates with `cinna account refresh-context`.
 
-**Live knowledge search (`knowledge_query` MCP tool).** Beyond the static `context/` docs, this workspace wires a `knowledge_query` MCP tool (via `.mcp.json` / `opencode.json`) that searches the platform's admin-curated knowledge base live — the same knowledge backend the platform's building agents query. Use it for product/domain questions the bundled `context/` docs don't answer; results come from the knowledge sources your account can access on the platform.
+**Live knowledge search (`knowledge_query` MCP tool).** Beyond the static `context/` docs, this workspace wires a `knowledge_query` MCP tool (via `.mcp.json` / `opencode.json`) that searches the platform's admin-curated knowledge base live — the same knowledge backend the platform's building agents query. Use it for product/domain questions the bundled `context/` docs don't answer; results come from the knowledge sources your account can access on the platform. The same server also offers `capabilities_search`, the tool form of `cinna capabilities search`.
 
 ## Commands
 
@@ -192,6 +192,7 @@ Refresh after platform updates with `cinna account refresh-context`.
 |---------|--------------|
 | `cinna skills list <agent>` | Every addon the agent carries, deduplicated (kind / source / status / name / version); marks the local skills already published to the catalog, and marks an install whose catalog has moved as `1.0.0 → 1.1.0`. When a skill declares credential slots, a **Credentials** column says whether each slot is filled (`✓`), not usable yet (`! reason`) or unchecked (`?`), with the exact command to fix it — this is the "is my skill's credential ready?" check |
 | `cinna skills publish <agent> <name> [--visibility public\|private\|users] [--grant EMAIL …] [--notes T] [--dry-run]` | Publish one of the agent's own skills to the instance skills catalog; a re-publish appends a revision. `--grant` is repeatable and only ever **adds** access. `--dry-run` shows the version and package id a publish would take |
+| `cinna capabilities search "<need>" [--kinds plugin,skill,mcp,knowledge,agent] [--limit N] [--json]` | Search what the account can already enable — plugins, skills, connectors, knowledge articles and agents — ranked for the need. Each row prints how to enable it: the CLI command (`cinna skills install …`, `cinna delegation create …`) or the web page. Search only; nothing installs. Knowledge is searched only when `--kinds` names it or is omitted and the text has 3+ characters. Inside a synced agent workspace each row also says whether that agent already has it |
 | `cinna skills catalog [--search Q] [--mine]` | Browse the instance catalog — package id, name, visibility, newest version. The package id is what `install` takes |
 | `cinna skills show <package> [--revision N]` · `revisions <package>` · `files <package>` | One package's detail + a revision's `SKILL.md`; its revisions (number, version, date, size, release notes); the files a revision ships |
 | `cinna skills install <agent> <package> [--revision N] [--conversation-only\|--building-only]` | Install a catalog package onto an agent. Already installed answers with a sentence and points at `update` |
@@ -254,11 +255,12 @@ This keeps the whole refresh in the browser — no setup-token paste, no leaving
 
 ## Workflow
 
-1. `cinna account agents` — find the agent to work on (must show "can build").
-2. `cinna agent sync <agent>` — attach its workspace under `agents/<slug>/<slug>/` (the command prints the exact path) and start its sync session on the fresh clone.
-3. `cd` into that printed path and follow that workspace's own `CLAUDE.md`: `cinna dev` for live sync, edit scripts/prompts locally, `cinna exec` to run them remotely. Read its `BUILDING_AGENT.md` for the agent's role, capabilities, and credentials map.
-4. From the account root, `cinna exec --agent <slug> <cmd>` runs in any synced agent's env without changing directory — useful when coordinating several agents.
-5. When done with an agent, `cinna agent unsync <agent>` from the account root.
+1. **Search before you build.** When the task needs an outside system, know-how, or work another agent already does, run `cinna capabilities search "<system or need>"` first (the `capabilities_search` MCP tool answers the same rows). Enable the fit with the user — a catalog skill, a plugin or connector on the agent's Addons tab, a knowledge article, or an existing agent to delegate to — and build only what is missing.
+2. `cinna account agents` — find the agent to work on (must show "can build").
+3. `cinna agent sync <agent>` — attach its workspace under `agents/<slug>/<slug>/` (the command prints the exact path) and start its sync session on the fresh clone.
+4. `cd` into that printed path and follow that workspace's own `CLAUDE.md`: `cinna dev` for live sync, edit scripts/prompts locally, `cinna exec` to run them remotely. Read its `BUILDING_AGENT.md` for the agent's role, capabilities, and credentials map.
+5. From the account root, `cinna exec --agent <slug> <cmd>` runs in any synced agent's env without changing directory — useful when coordinating several agents.
+6. When done with an agent, `cinna agent unsync <agent>` from the account root.
 
 > **Headless sync (no TUI).** `cinna dev` is an interactive TUI; as a coding agent, drive sync non-interactively instead: after editing files in the agent's `workspace/` folder, run `cinna sync push --agent <slug>` to flush them to the remote and block until settled (the session `cinna agent sync` started keeps running). If the push warns that conflicts remain, look before choosing: `cinna sync conflicts --agent <slug> --diff` shows both copies of each file (size, sha256, a diff). Then `cinna sync resolve --prefer local --agent <slug>` makes your local edits win (or `--prefer remote` to take the container's version). `cinna sync status --agent <slug>` inspects state from the account root. Confirm an edit landed with `cinna agent show <slug> --prompts` or `cinna exec --agent <slug> cat <path>`.
 
