@@ -255,6 +255,38 @@ class PlatformClient:
         )
         return self._handle_response(response).json()
 
+    # --- Capability discovery ---
+
+    def search_capabilities(
+        self,
+        agent_id: str,
+        q: str,
+        kinds: list[str] | None = None,
+        limit: int | None = None,
+    ) -> dict:
+        """POST /api/v1/cli/agents/{id}/capabilities/search — what this agent can add.
+
+        Answers core's ``CapabilitySearchPublic`` (``{data, count, policy,
+        warnings}``) with ``installed_state`` set for this agent. ``kinds``
+        omitted means core's default set. A 404 here is an older core without
+        the route, not a missing agent: the token would have been refused first.
+        """
+        from cinna.errors import CapabilitySearchUnsupportedError
+
+        payload: dict = {"q": q}
+        if kinds:
+            payload["kinds"] = list(kinds)
+        if limit is not None:
+            payload["limit"] = limit
+        response = self._client.post(
+            f"/api/v1/cli/agents/{agent_id}/capabilities/search",
+            json=payload,
+        )
+        if response.status_code == 404:
+            logger.info("capability search: no route on this server (404)")
+            raise CapabilitySearchUnsupportedError()
+        return self._handle_response(response).json()
+
     # --- Live Sync Runtime ---
 
     def get_sync_runtime(self, agent_id: str) -> dict:
@@ -1646,6 +1678,38 @@ class AccountClient:
             json=payload,
         )
         return self._handle_response(response).json()
+
+    def search_capabilities(
+        self,
+        q: str,
+        kinds: list[str] | None = None,
+        limit: int | None = None,
+    ) -> dict:
+        """GET /capabilities/search through the api-proxy — what the account can add.
+
+        The user-scoped search: no agent, so every row's ``installed_state``
+        is ``null``. Answers ``{data, count, policy, warnings}`` verbatim. A
+        mirrored 404 is an older core without the route.
+        """
+        from cinna.errors import CapabilitySearchUnsupportedError
+
+        query: dict = {"q": q}
+        if kinds:
+            query["kinds"] = ",".join(kinds)
+        if limit is not None:
+            query["limit"] = str(limit)
+        response = self.api_proxy("GET", "capabilities/search", query=query)
+        if PROXY_MARKER_HEADER in response.headers and response.status_code == 404:
+            logger.info("capability search: no route on this server (404)")
+            raise CapabilitySearchUnsupportedError()
+        if PROXY_MARKER_HEADER not in response.headers:
+            raise PlatformError(
+                response.status_code,
+                f"escape hatch refused GET capabilities/search: {_body_detail(response)}",
+            )
+        if response.status_code >= 400:
+            raise PlatformError(response.status_code, _body_detail(response))
+        return response.json()
 
     def download_context_package(self) -> bytes:
         """GET /api/v1/cli/account/context-package — orchestrator context tarball.

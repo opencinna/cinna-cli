@@ -297,3 +297,21 @@ class MutagenVersionMismatchError(CinnaExit):
             "Upgrade with:  brew upgrade mutagen-io/mutagen/mutagen",
             extra={"installed_version": installed, "required_version": required},
         )
+
+
+class CapabilitySearchUnsupportedError(CinnaExit):
+    """The platform has no capability-search route (a core older than it).
+
+    Both search paths answer 404 on such a server: the agent route does not
+    exist, and the api-proxy mirrors the inner route's 404. One sentence for
+    both, so a driver switches on one code whichever workspace it ran in.
+    """
+
+    def __init__(self):
+        super().__init__(
+            EXIT_ERROR,
+            "capability_search_unsupported",
+            "This server doesn't support capability search yet. "
+            "Update cinna-core, or browse addons in the web app.",
+            extra={"http_status": 404},
+        )

@@ -1,4 +1,7 @@
-"""MCP stdio server that proxies knowledge queries to the platform backend.
+"""MCP stdio server that proxies knowledge queries and capability search to the platform.
+
+Tools: ``knowledge_query`` and ``capabilities_search`` (what the account can
+already enable), in both the agent and the account mode.
 
 Launched by Claude Code (or other MCP clients) via .mcp.json config.
 Runs as a subprocess — reads from stdin, writes to stdout (MCP stdio transport).
@@ -46,11 +49,19 @@ def create_mcp_server(config: CinnaConfig) -> Server:
                     },
                     "required": ["query"],
                 },
-            )
+            ),
+            _capabilities_tool(),
         ]
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
+        if name == CAPABILITIES_TOOL:
+            from cinna.capabilities import search_agent
+
+            return _capabilities_call(
+                lambda q, kinds, limit: search_agent(config, q, kinds, limit),
+                arguments,
+            )
         if name != "knowledge_query":
             logger.warning("Unknown tool called: %s", name)
             return [TextContent(type="text", text=f"Unknown tool: {name}")]
@@ -117,11 +128,19 @@ def create_account_mcp_server(account_config) -> Server:
                     },
                     "required": ["query"],
                 },
-            )
+            ),
+            _capabilities_tool(),
         ]
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
+        if name == CAPABILITIES_TOOL:
+            from cinna.capabilities import search_account
+
+            return _capabilities_call(
+                lambda q, kinds, limit: search_account(account_config, q, kinds, limit),
+                arguments,
+            )
         if name != "knowledge_query":
             logger.warning("Unknown tool called: %s", name)
             return [TextContent(type="text", text=f"Unknown tool: {name}")]
@@ -148,6 +167,82 @@ def create_account_mcp_server(account_config) -> Server:
         return [TextContent(type="text", text=formatted)]
 
     return server
+
+
+CAPABILITIES_TOOL = "capabilities_search"
+
+
+def _capabilities_tool() -> Tool:
+    """The ``capabilities_search`` tool, the same in both proxy modes.
+
+    Search only, like ``cinna capabilities search``: each row comes back
+    with the way to enable it (a CLI command or a web page). Nothing installs.
+    """
+    from cinna.capabilities import KINDS
+
+    return Tool(
+        name=CAPABILITIES_TOOL,
+        description=(
+            "Before building an integration, skill or helper by hand, search what "
+            "the account can already enable: plugins, skills, MCP connectors, "
+            "knowledge articles and other agents. Returns ranked rows, each with "
+            "how to enable it. Search only; nothing is installed."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "q": {
+                    "type": "string",
+                    "description": "The outside system or need, e.g. 'invoices' or 'google calendar'",
+                    "minLength": 1,
+                    "maxLength": 200,
+                },
+                "kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": list(KINDS)},
+                    "description": (
+                        "Kinds to search. Defaults to all; knowledge is included "
+                        "only when q has 3+ characters."
+                    ),
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "Most rows to return (default 10)",
+                },
+            },
+            "required": ["q"],
+        },
+    )
+
+
+def _capabilities_call(search, arguments: dict) -> list[TextContent]:
+    """Run ``search(q, kinds, limit)`` and format the rows for the model.
+
+    A refusal (bad input, an older core, an expired token) comes back as the
+    tool's text rather than an exception, so the model reads why and moves on
+    instead of seeing a bare transport error.
+    """
+    from cinna.capabilities import format_rows, parse_kinds
+    from cinna.errors import CinnaExit
+
+    q = str(arguments.get("q") or arguments.get("query") or "").strip()
+    limit = arguments.get("limit")
+    logger.info("capabilities_search: q=%r kinds=%r limit=%r", q, arguments.get("kinds"), limit)
+    try:
+        if not q:
+            return [TextContent(type="text", text="Error: q is required.")]
+        kinds = parse_kinds(arguments.get("kinds"))
+        payload, ctx = search(q, kinds, int(limit) if limit is not None else None)
+    except CinnaExit as exc:
+        logger.warning("capabilities_search refused: %s", exc.detail)
+        return [TextContent(type="text", text=f"Error: {exc.detail}")]
+    except Exception:
+        logger.exception("capabilities_search failed for q=%r", q)
+        raise
+    logger.info("capabilities_search returned %d rows", len(payload.get("data") or []))
+    return [TextContent(type="text", text=format_rows(payload, ctx))]
 
 
 def _topic_list(config: CinnaConfig) -> str:

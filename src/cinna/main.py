@@ -2542,6 +2542,45 @@ def skills_delist(package_ref: str, yes: bool, as_json: bool):
 # ─── api (escape hatch) ────────────────────────────────────────────────────
 
 
+# ─── capabilities ──────────────────────────────────────────────────────────
+
+
+@cli.group(name="capabilities")
+def capabilities():
+    """Find what the account can already enable, before building it by hand."""
+
+
+@capabilities.command(name="search")
+@click.argument("query")
+@click.option(
+    "--kinds",
+    default=None,
+    metavar="LIST",
+    help="Comma-separated kinds: plugin, skill, mcp, knowledge, agent "
+    "(default: all; knowledge only when QUERY has 3+ characters).",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(1, 50),
+    default=None,
+    help="Most rows to return (1-50; server default 10).",
+)
+@json_option
+def capabilities_search(query: str, kinds: str | None, limit: int | None):
+    """Search plugins, skills, connectors, knowledge and agents for QUERY.
+
+    In an agent workspace each row says whether this agent already has it; in
+    an account workspace the search covers what the account can see. Every
+    row prints how to enable it: the CLI command when there is one, otherwise
+    the web page. Nothing is installed by searching.
+
+    With --json the server's {data, count, policy, warnings} is printed as is.
+    """
+    from cinna.capabilities import run_capabilities_search
+
+    run_capabilities_search(query, kinds, limit)
+
+
 @cli.command(name="api")
 @click.argument(
     "method",
