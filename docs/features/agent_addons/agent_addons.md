@@ -381,3 +381,6 @@ JSON-only hatch could not carry in any case.)
   show` answers the neighbouring question ("is what I edited actually live?").
 - [Agent API](../agent_api/agent_api.md) — the other way one agent's capability
   reaches another: a typed HTTP surface rather than a folder someone installs.
+- [Capability discovery](../capability_discovery/capability_discovery.md) — `cinna
+  capabilities search` finds plugins and catalog skills before you build, and
+  prints the install or Addons-tab step for each.

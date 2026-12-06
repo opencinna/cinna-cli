@@ -151,7 +151,7 @@ A documentation/data source attached to an agent. Queried via the MCP proxy's `k
 
 ### MCP (Model Context Protocol)
 
-An open protocol for connecting AI tools to external data/capabilities. The CLI runs a local stdio MCP server (`cinna mcp-proxy`) that exposes `knowledge_query`. Configured via `.mcp.json` (Claude Code) and `opencode.json` (opencode).
+An open protocol for connecting AI tools to external data/capabilities. The CLI runs a local stdio MCP server (`cinna mcp-proxy`) that exposes `knowledge_query` and `capabilities_search`. Configured via `.mcp.json` (Claude Code) and `opencode.json` (opencode).
 
 ---
 
@@ -222,7 +222,8 @@ main.py  (CLI commands — Click)
   ├── sync_ssh_shim.py   — `cinna-sync-ssh` entry point (WebSocket transport)
   ├── sync.py            — tarball/zip extraction helpers (initial clone only)
   ├── context.py         — CLAUDE.md, BUILDING_AGENT.md, .mcp.json, opencode.json
-  ├── mcp_proxy.py       — MCP stdio server for knowledge_query
+  ├── mcp_proxy.py       — MCP stdio server for knowledge_query + capabilities_search
+  ├── capabilities.py    — `cinna capabilities search`: agent route or api-proxy, enable hints
   ├── console.py         — Rich helpers + the `--json` / `--no-input` switches (prompt/confirm wrappers, JSON lines)
   ├── logging.py         — cinna.log (rotating file handler)
   └── errors.py          — exception hierarchy; `CinnaExit` = stable exit code + machine code
@@ -307,6 +308,7 @@ authoring convention.
 | **Improvement requests** | `cinna improve` (list, show, download, status) — session shares and API capability requests (`--kind session\|api`) | [business](features/improvement_requests/improvement_requests.md) · [tech](features/improvement_requests/improvement_requests_tech.md) · [acceptance](features/improvement_requests/improvement_requests_acceptance.md) |
 | **Local agent import** | `cinna agent import` (Local Agent Kit → cloud agent), incl. the versioned folder contract (`.cinna-kit/layout.json`), `publications.json` and `content_hash` | [business](features/local_agent_import/local_agent_import.md) · [tech](features/local_agent_import/local_agent_import_tech.md) · [acceptance](features/local_agent_import/local_agent_import_acceptance.md) |
 | **Team library** | `cinna library` (list, get, share, update, status, grants, suggest) — kit folders in `Local/<slug>/` shared through cinna-core-hosted git with the account token; `cinna agent import --from-library` | [business](features/team_library/team_library.md) · [tech](features/team_library/team_library_tech.md) · [acceptance](features/team_library/team_library_acceptance.md) |
+| **Capability discovery** | `cinna capabilities search QUERY` (`--kinds`, `--limit`, `--json`) — what the account can already enable (plugins, skills, connectors, knowledge, agents) with a per-row enable hint, from an agent or account workspace; the `capabilities_search` mcp-proxy tool; search only | [business](features/capability_discovery/capability_discovery.md) · [tech](features/capability_discovery/capability_discovery_tech.md) · [acceptance](features/capability_discovery/capability_discovery_acceptance.md) |
 
 The sections below (Git Versioning, Sync Transport, Remote Exec, Remote Chat,
 Bootstrap Flow) remain as in-README quick references and backend contracts; the
@@ -629,11 +631,13 @@ When a CLI token expires (or is revoked) the normal remedy is `cinna set-token <
 | GET  | `/api/v1/cli/git-coordinates` | CLI JWT | Agent's git-versioning coordinates — **no `{id}`**, derived from the token (see "Git Versioning"). 404 on older backends ⇒ treated as not-versioned |
 | POST | `/api/v1/cli/agents/{id}/exec` | CLI JWT | Streaming SSE command execution |
 | WSS  | `/api/v1/cli/agents/{id}/sync-stream` | CLI JWT | Mutagen transport tunnel |
+| POST | `/api/v1/cli/agents/{id}/capabilities/search` | CLI JWT | `cinna capabilities search` in an agent workspace (404 = older core) |
 | POST | `/api/v1/cli/account/login/start` | None | Begin a `cinna login` device-authorization request |
 | POST | `/api/v1/cli/account/login/poll` | None | Poll a `cinna login` request — always HTTP 200 + `status` |
 | POST | `/api/v1/cli/account/agents/{id}/mint` | Account token | Mint a per-agent CLI token (`cinna agent sync`, `cinna doctor` re-mint) |
 | POST | `/api/v1/cli/account/api-proxy` | Account token | Buffered JSON escape hatch — `cinna api`, and the transport for every `cinna chat` session/message call |
 | POST | `/api/v1/cli/account/files/upload` | Account token | Multipart upload for `cinna chat --file` (the proxy can't carry multipart) |
+| (proxy) | `capabilities/search` | Account token | `cinna capabilities search` in an account workspace (`installed_state` null) |
 | (proxy) | `dashboards/capabilities`, `agents/{id}/dashboards/…`, `dashboards/…`, `dashboards/{id}/blocks/{block}/component/…`, `dashboards/{id}/chat`, `dashboards/component-refs/resolve` | Account token | `cinna dashboards` and `cinna chat --board`, all through the api-proxy; never the `…/frame` routes (core's proxy refuses them) |
 | GET/PATCH | `/api/v1/cli/account/improvement-requests[/{id}[/archive]]` | Account token | Improvement requests received on the agents the account owns (`cinna improve`); the `/archive` route returns a binary ZIP the JSON-only proxy can't carry |
 | GET/POST | `/api/v1/cli/account/agents/{id}/agent-api-connections[/{cred}/spec\|/{cred}/capability-requests]` | Account token | An agent's connections to other agents' REST APIs (metadata, env-origin URLs, never a token), the producer's spec through one, and capability requests filed through one (`cinna agent-api connections` / `request`) |
