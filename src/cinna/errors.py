@@ -299,6 +299,22 @@ class MutagenVersionMismatchError(CinnaExit):
         )
 
 
+class CapabilityKindsUnsupportedError(CinnaExit):
+    """An older core refused kinds it does not know (knowledge, agent) with a 422.
+
+    Not retried without them: the user asked for those kinds.
+    """
+
+    def __init__(self, kinds: list[str]):
+        super().__init__(
+            EXIT_ERROR,
+            "capability_kinds_unsupported",
+            f"This server does not support kinds {', '.join(kinds)}; "
+            "supported here: plugin, skill, mcp",
+            extra={"http_status": 422, "kinds": list(kinds)},
+        )
+
+
 class CapabilitySearchUnsupportedError(CinnaExit):
     """The platform has no capability-search route (a core older than it).
 

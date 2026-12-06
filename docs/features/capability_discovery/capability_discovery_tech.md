@@ -84,6 +84,12 @@
   proxy marker header, raises `CapabilitySearchUnsupportedError` (exit 1, code
   `capability_search_unsupported`). Enforced in both client methods; one code
   for both workspaces.
+- Older core and newer kinds: a 422 whose body mentions `kinds`, when the user
+  named `knowledge` or `agent` (core 1.37+), raises `CapabilityKindsUnsupportedError`
+  (exit 1, code `capability_kinds_unsupported`, "This server does not support
+  kinds <list>; supported here: plugin, skill, mcp"). Both client methods; the
+  proxy mirrors core's 422. No silent retry without those kinds. A 422 with no
+  such kind requested stays a `PlatformError`.
 - Hatch refusal: a proxy answer without the marker header (the api-proxy itself
   refused) stays a `PlatformError`, never "unsupported"; a proxied 4xx keeps
   core's detail.

@@ -13,7 +13,12 @@ from cinna.account import AccountConfig, save_account_config
 from cinna.capabilities import SearchContext, enable_hint, format_rows, parse_kinds
 from cinna.client import AccountClient, PlatformClient
 from cinna.config import save_config
-from cinna.errors import CapabilitySearchUnsupportedError, CinnaExit, PlatformError
+from cinna.errors import (
+    CapabilityKindsUnsupportedError,
+    CapabilitySearchUnsupportedError,
+    CinnaExit,
+    PlatformError,
+)
 from cinna.main import cli
 
 BASE = "https://platform.example.com"
@@ -189,11 +194,37 @@ def test_account_client_hatch_refusal_is_not_old_core(account_cfg):
 
 @respx.mock
 def test_account_client_mirrored_422_keeps_detail(account_cfg):
-    respx.post(PROXY_ROUTE).respond(422, json={"detail": "bad kinds"}, headers=PROXIED)
+    respx.post(PROXY_ROUTE).respond(422, json={"detail": "bad limit"}, headers=PROXIED)
     with AccountClient(account_cfg) as client:
         with pytest.raises(PlatformError) as exc:
             client.search_capabilities("calendar", ["knowledge"])
     assert exc.value.status_code == 422
+
+
+@respx.mock
+def test_platform_client_422_kinds_means_old_core(sample_config):
+    detail = {"detail": {"code": "invalid_input", "message": "Unknown kinds: knowledge"}}
+    respx.post(AGENT_ROUTE).respond(422, json=detail)
+    with PlatformClient(sample_config) as client:
+        with pytest.raises(CapabilityKindsUnsupportedError) as exc:
+            client.search_capabilities("agent-123", "odoo", ["plugin", "knowledge"])
+    assert exc.value.exit_code == 1
+    assert exc.value.code == "capability_kinds_unsupported"
+    assert exc.value.detail == (
+        "This server does not support kinds knowledge; supported here: plugin, skill, mcp"
+    )
+
+
+@respx.mock
+def test_account_client_422_kinds_means_old_core(account_cfg):
+    respx.post(PROXY_ROUTE).respond(
+        422, json={"detail": "invalid kinds: agent, knowledge"}, headers=PROXIED
+    )
+    with AccountClient(account_cfg) as client:
+        with pytest.raises(CapabilityKindsUnsupportedError) as exc:
+            client.search_capabilities("calendar", ["agent", "knowledge"])
+    assert exc.value.code == "capability_kinds_unsupported"
+    assert "kinds agent, knowledge;" in exc.value.detail
 
 
 # ─── kinds and hints ─────────────────────────────────────────────────────────

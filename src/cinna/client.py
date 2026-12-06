@@ -109,6 +109,18 @@ def _body_detail(response: httpx.Response) -> str:
     return response.text
 
 
+_NEWER_CAPABILITY_KINDS = ("knowledge", "agent")
+
+
+def _raise_if_kinds_unsupported(kinds: list[str] | None, detail: str) -> None:
+    """422 about ``kinds`` from an older core, when the user asked for newer kinds."""
+    from cinna.errors import CapabilityKindsUnsupportedError
+
+    unsupported = [k for k in (kinds or []) if k in _NEWER_CAPABILITY_KINDS]
+    if unsupported and "kinds" in detail.lower():
+        raise CapabilityKindsUnsupportedError(unsupported)
+
+
 class DashboardsUnsupported(CinnaExit):
     """The server has no dashboard components (it predates cinna-core C2)."""
 
@@ -285,6 +297,8 @@ class PlatformClient:
         if response.status_code == 404:
             logger.info("capability search: no route on this server (404)")
             raise CapabilitySearchUnsupportedError()
+        if response.status_code == 422:
+            _raise_if_kinds_unsupported(kinds, response.text)
         return self._handle_response(response).json()
 
     # --- Live Sync Runtime ---
@@ -1707,6 +1721,8 @@ class AccountClient:
                 response.status_code,
                 f"escape hatch refused GET capabilities/search: {_body_detail(response)}",
             )
+        if response.status_code == 422:
+            _raise_if_kinds_unsupported(kinds, response.text)
         if response.status_code >= 400:
             raise PlatformError(response.status_code, _body_detail(response))
         return response.json()

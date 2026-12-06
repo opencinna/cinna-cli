@@ -104,6 +104,19 @@ Run from both workspace kinds.
 with `--json` the error code is `capability_search_unsupported`.
 **Watch for** — different wording per workspace kind; a raw 404.
 
+### 6b. Older core, newer kinds
+
+**Setup** — a core older than 1.37 (has the search route, no knowledge/agent
+kinds). Do not run this against a live core: knowledge searches cost embeddings.
+**Steps**
+```
+cinna capabilities search "odoo" --kinds plugin,knowledge --json; echo $?
+```
+Run from both workspace kinds.
+**Expected** — exit 1; "This server does not support kinds knowledge; supported
+here: plugin, skill, mcp"; with `--json` the code is `capability_kinds_unsupported`.
+**Watch for** — a silent retry without the kind; a raw 422.
+
 ### 7. Expired agent token
 
 **Setup** — `cd $AGENT_WS`; invalidate the agent CLI token (revoke it in the web
