@@ -186,6 +186,7 @@ def run_chat(
     focus_ref: str | None = None,
     context_json: str | None = None,
     new_chat: bool = False,
+    no_sync: bool = False,
 ) -> None:
     """Drive one chat turn: send a message to a session and stream the reply.
 
@@ -218,6 +219,10 @@ def run_chat(
             "No message provided. Pass it as an argument, pipe it on stdin, or type it when prompted."
         )
 
+    def sync_first(agent_id: str) -> None:
+        if not no_sync:
+            _sync_local_edits(agent_id)
+
     with AccountClient(account_cfg) as client:
         # 4. Resolve the session — resume an existing one or open a new one.
         board = dashboard_context = None
@@ -232,6 +237,7 @@ def run_chat(
                     raise click.ClickException(f"Session {resume} names no agent.")
             else:
                 agent_id = _resolve_agent_id(client, agent_ref)
+            sync_first(agent_id)
             board, dashboard_context = prepare_dashboard_chat(
                 client, agent_id, board_ref, focus_ref, context_json
             )
@@ -260,8 +266,11 @@ def run_chat(
                 raise click.ClickException(
                     f"Could not resume session {session_id}: {e}"
                 )
+            if board is None:
+                sync_first(str(session.get("agent_id") or ""))
         else:
             agent_id = _resolve_agent_id(client, agent_ref)
+            sync_first(agent_id)
             session = client.create_session(agent_id, mode=mode, title=title)
             session_id = session["id"]
 
@@ -327,6 +336,20 @@ def run_chat(
         if board is not None and tiles_before is not None:
             _emit_tile_changes(client, emit, board, tiles_before)
         _emit_done(client, emit, session_id, outcome)
+
+
+def _sync_local_edits(agent_id: str) -> None:
+    """Flush this machine's sync session for the agent, when there is one."""
+    from cinna import sync_session
+    from cinna.config import load_config, lookup_agent_registry
+
+    root = Path((lookup_agent_registry(agent_id) or {}).get("workspace_path") or "")
+    try:
+        config = load_config(root)
+    except Exception:  # noqa: BLE001 — not synced here, or the folder is gone
+        return
+    if config.agent_id == agent_id:
+        sync_session.sync_before_run(config, root)
 
 
 def _emit_tile_changes(client: AccountClient, emit: "_Emitter", board: dict, before: dict) -> None:

@@ -364,6 +364,12 @@ def _ensure_locked(config: CinnaConfig, workspace_root: Path) -> None:
         migrate_session(config)
         return
     if not sessions:
+        if has_saved_session(config.agent_id) and not query_sessions(config):
+            # Listing failed. Creating one now would make a second session.
+            raise click.ClickException(
+                "Mutagen has a sync session for this agent but did not list it. "
+                "Try again, or run 'cinna doctor'."
+            )
         _check_sizes(config, workspace_root)
         _create_session(config, workspace_root)
         finish_credentials_cleanup(config, workspace_root)
@@ -755,11 +761,11 @@ def query_sessions(config: CinnaConfig) -> list[dict] | None:
 
 
 def sessions_carrying(
-    config: CinnaConfig, folder: Path, sessions: list[dict], covers
+    config: CinnaConfig, folder: Path, sessions: list[dict], covers, root: Path
 ) -> list[dict]:
     """Sessions through which deleting ``folder`` could reach a container.
 
-    ``folder`` is inside ``<root>/workspace``. ``covers(patterns)`` says whether an
+    ``root`` is the agent's ``workspace/``. ``covers(patterns)`` says whether an
     ignore list keeps it out of a sync rooted at ``workspace/``. Counted whatever
     their state, since a paused or halted session applies the deletion once
     resumed: this agent's sessions whose list does not cover it, and any session
@@ -772,7 +778,6 @@ def sessions_carrying(
         return Path(str(path.resolve()).casefold())
 
     target = norm(folder)
-    root = next((p for p in folder.parents if p.name == "workspace"), folder.parent)
     host = f"cinna-agent-{config.agent_id}"
     found = []
     for s in sessions:
@@ -796,7 +801,7 @@ def sessions_carrying_credentials(
     config: CinnaConfig, folder: Path, sessions: list[dict]
 ) -> list[dict]:
     """``sessions_carrying`` for ``<root>/workspace/credentials``."""
-    return sessions_carrying(config, folder, sessions, sync_scope.keeps_credentials_out)
+    return sessions_carrying(config, folder, sessions, sync_scope.keeps_credentials_out, folder.parent)
 
 
 def _cleanup_marker(workspace_root: Path) -> Path:

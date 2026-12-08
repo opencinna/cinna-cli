@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from rich.markup import escape
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
@@ -155,7 +156,7 @@ def _state_pill(session: dict | None) -> str:
     if session is None:
         return "[red]⬤  Session not found[/red]"
     if session.get("paused"):
-        return "[yellow]⬤  Paused[/yellow]"
+        return "[yellow]⬤  Paused[/yellow]  press [bold]r[/bold] to resume"
     alpha_conn = bool((session.get("alpha") or {}).get("connected"))
     beta_conn = bool((session.get("beta") or {}).get("connected"))
     last_error = session.get("lastError")
@@ -192,6 +193,7 @@ class SyncApp(App):
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True, priority=True),
         Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
+        Binding("r", "resume", "Resume", show=True, priority=True),
         Binding("left", "cycle_tab(-1)", "◀ Tab", show=True, priority=True),
         Binding("right", "cycle_tab(1)", "Tab ▶", show=True, priority=True),
         # 1/5 only do anything on the Conflicts tab with a row highlighted;
@@ -233,6 +235,7 @@ class SyncApp(App):
         self._details_task: asyncio.Task | None = None
         self._monitor_proc: asyncio.subprocess.Process | None = None
         self._shutting_down = False
+        self._resuming = False
         # Cycle-bump deltas need the files/totalFileSize on each side *before*
         # the cycle counter incremented. Written in the status-change branch
         # of _emit_events; consumed by _emit_cycle_complete.
@@ -382,6 +385,8 @@ class SyncApp(App):
         # 1/5 only resolve conflicts, which only makes sense on that tab.
         # Returning False hides them from the footer entirely (None would
         # leave them grayed out, which is still noisy on the other tabs).
+        if action == "resume":
+            return bool((self._prev or {}).get("paused"))
         if action in ("take_remote", "take_local"):
             try:
                 active = self.query_one(TabbedContent).active
@@ -390,6 +395,27 @@ class SyncApp(App):
             if active != "conflicts-tab":
                 return False
         return True
+
+    def action_resume(self) -> None:
+        """Wake the environment and resume a session core paused (it was suspended)."""
+        if self._resuming or not (self._prev or {}).get("paused"):
+            return
+        self._resuming = True
+        self._log_to_activity("waking the environment and resuming…")
+        self.run_worker(self._resume(), exclusive=True)
+
+    async def _resume(self) -> None:
+        from . import sync_session
+
+        try:
+            await asyncio.to_thread(
+                sync_session.ensure_session, self.config, self._workspace_root
+            )
+        except Exception as exc:  # noqa: BLE001 — shown, and the key works again
+            text = exc.format_message() if hasattr(exc, "format_message") else str(exc)
+            self._log_to_activity(f"[red]resume failed[/red]: {escape(text)}", level="error")
+        finally:
+            self._resuming = False
 
     # ── Data loops ────────────────────────────────────────────────────────
 
@@ -556,7 +582,10 @@ class SyncApp(App):
                 break
         stats_w.update(stats_line)
 
+        was_paused = bool((self._prev or {}).get("paused"))
         self._emit_events(activity, session)
+        if was_paused != bool((self._prev or {}).get("paused")):
+            self.refresh_bindings()
         self._maybe_refresh_conflicts(session)
 
     def _emit_events(self, log: RichLog, session: dict | None) -> None:

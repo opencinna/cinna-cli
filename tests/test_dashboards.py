@@ -435,7 +435,7 @@ def test_reads_push_local_edits_first(runner, core, account_root, monkeypatch):
     )
     flushed = []
     monkeypatch.setattr("cinna.sync_session.status", lambda cfg: type("S", (), {"exists": True})())
-    monkeypatch.setattr("cinna.sync_session.flush", lambda cfg, workspace_root=None: flushed.append((cfg.agent_id, workspace_root)))
+    monkeypatch.setattr("cinna.sync_session.sync_now", lambda cfg, root: flushed.append((cfg.agent_id, root)))
     core.routes[("GET", f"agents/{AGENT}/dashboards/")] = (200, {"components": []})
     result = runner.invoke(cli, ["dashboards", "list", "crm-agent"])
     assert result.exit_code == 0, result.output

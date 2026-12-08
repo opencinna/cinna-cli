@@ -1277,6 +1277,40 @@ def test_agent_unsync_revokes_and_disconnects(
 
 @patch("cinna.account.AccountClient")
 @patch("cinna.account.sync_session.stop")
+def test_agent_unsync_delete_files(mock_stop, mock_client_cls, runner, account_root, monkeypatch):
+    from cinna import sync_files
+    from cinna.errors import CinnaExit
+
+    monkeypatch.chdir(account_root)
+    ws, _config = make_child_workspace(account_root)
+    (ws / "workspace").mkdir(exist_ok=True)
+    (ws / "workspace" / "main.py").write_text("x")
+    (ws / "notes.txt").write_text("mine")
+    args = ["agent", "unsync", "crm-agent", "--delete-files", "--json"]
+
+    def last(result):
+        return json.loads(result.stdout.splitlines()[-1])
+
+    assert last(runner.invoke(cli, args))["code"] == "needs_input"
+
+    def refuse(*_a):
+        raise CinnaExit(1, "unsynced_changes", "no")
+
+    monkeypatch.setattr(sync_files, "require_synced", refuse)
+    result = runner.invoke(cli, [*args, "--yes"])
+    assert result.exit_code == 1 and last(result)["code"] == "unsynced_changes"
+    assert (ws / "workspace" / "main.py").exists() and (ws / ".cinna").exists()
+    mock_stop.assert_not_called()
+
+    monkeypatch.setattr(sync_files, "require_synced", lambda *_a: None)
+    result = runner.invoke(cli, [*args, "--yes"])
+    assert result.exit_code == 0, result.output
+    assert last(result) == {"result": "ok", "agent_id": "agent-123", "deleted": True, "kept": ["notes.txt"]}
+    assert [p.name for p in ws.iterdir()] == ["notes.txt"]
+
+
+@patch("cinna.account.AccountClient")
+@patch("cinna.account.sync_session.stop")
 def test_agent_unsync_warns_when_revoke_404(
     mock_stop, mock_client_cls, runner, account_root, monkeypatch
 ):

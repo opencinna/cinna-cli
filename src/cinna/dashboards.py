@@ -262,7 +262,7 @@ def flush_local_changes(account_root: Path, agent: dict, enabled: bool = True) -
     console.status(f"Pushing local changes of {escape(str(agent.get('name')))} to its environment first")
     try:
         with console.spinner("Flushing sync…"):
-            sync_session.flush(child_cfg, workspace_root=child)
+            sync_session.sync_now(child_cfg, child)
     except Exception as exc:  # noqa: BLE001
         console.warn(f"Sync flush failed ({escape(str(exc))}); reading what the environment has.")
 

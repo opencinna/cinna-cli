@@ -22,6 +22,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import sys
 import time
 import webbrowser
@@ -50,14 +51,17 @@ from cinna.client import AccountClient, PlatformClient, drop_token
 from cinna.config import (
     CONFIG_DIR,
     CinnaConfig,
+    clone_root,
     load_config,
     remove_agent_registry,
+    workspace_dir,
 )
 from cinna.errors import (
     AccountConfigNotFoundError,
     AccountMismatchError,
     CinnaExit,
     CodedRefusal,
+    NeedsInputError,
     NetworkError,
     PlatformError,
     SetupTokenError,
@@ -1712,8 +1716,11 @@ def _establish_sync_session(config: CinnaConfig, workspace_root: Path, ref: str)
     return True
 
 
-def run_agent_unsync(agent_ref: str) -> None:
+def run_agent_unsync(agent_ref: str, delete_files: bool = False, yes: bool = False) -> None:
     """Tear down a synced child workspace — called by `cinna agent unsync`.
+
+    ``delete_files`` also removes the local copy, after proof that the container
+    has everything in it and that no sync session could carry the deletion.
 
     Stops sync, revokes the child token server-side (best-effort), then does
     the equivalent of `cinna disconnect`: removes `.cinna/` + generated files
@@ -1735,14 +1742,34 @@ def run_agent_unsync(agent_ref: str) -> None:
         f"This will stop sync for '{config.agent_name}', revoke its CLI token, "
         f"remove .cinna/ config, and delete generated files."
     )
-    console.console.print("Workspace files will be preserved.")
-    if not console.confirm("Continue?"):
-        raise click.Abort()
+    if delete_files:
+        console.warn("The local files are deleted. The cloud agent keeps everything.")
+    else:
+        console.console.print("Workspace files will be preserved.")
+    if not yes:
+        if console.json_mode:
+            raise NeedsInputError("Continue? (pass --yes)")
+        if not console.confirm("Continue?"):
+            raise click.Abort()
 
-    try:
-        sync_session.stop(config)
-    except Exception as exc:
-        console.warn(f"Could not stop sync session cleanly: {exc}")
+    kept: list[str] = []
+    if delete_files:
+        from cinna import sync_files
+
+        clone = clone_root(config, child_root)
+        # The lock keeps another command from creating a session in between.
+        with sync_session.locked(config):
+            with console.spinner("Syncing local changes first..."):
+                sync_files.require_synced(config, child_root, clone)
+            sync_session.stop(config)
+            sync_files.require_no_session(config, child_root)
+            if workspace_dir(child_root).is_dir():
+                shutil.rmtree(workspace_dir(child_root))
+    else:
+        try:
+            sync_session.stop(config)
+        except Exception as exc:
+            console.warn(f"Could not stop sync session cleanly: {exc}")
 
     if config.cli_token_id:
         # Revoke the minted child token via the account-scoped endpoint
@@ -1769,6 +1796,14 @@ def run_agent_unsync(agent_ref: str) -> None:
     remove_agent_registry(config.agent_id)
     remove_workspace_artifacts(child_root)
 
+    if delete_files:
+        kept = sync_files.delete_local_copy(child_root, clone)
+        console.status(f"Unsynced {config.agent_name} and removed the local copy.")
+        if kept:
+            console.warn(f"Kept in {child_root}: {', '.join(kept)}")
+        console.emit_result(agent_id=config.agent_id, deleted=True, kept=kept)
+        return
+    console.emit_result(agent_id=config.agent_id, deleted=False, kept=[])
     console.status(
         f"Unsynced {config.agent_name}. Workspace files preserved under "
         f"{AGENTS_DIR}/{child_root.name}/."
@@ -2510,8 +2545,8 @@ def _reconnect_sync_session(account_root: Path, agent: dict) -> None:
         return
     child, child_cfg = found
     try:
-        if not sync_session.status(child_cfg).exists:
-            return
+        if sync_session.status(child_cfg).state in ("missing", "paused"):
+            return  # a paused one resumes on its next use
         with console.spinner("Reconnecting this machine's sync session..."):
             state, _ = sync_session.heal_session(child_cfg, child)
     except Exception as exc:  # noqa: BLE001 — Mutagen missing / daemon down

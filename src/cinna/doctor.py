@@ -310,6 +310,8 @@ def diagnose() -> list[Finding]:
                         session=sname,
                     )
                 )
+            elif session.get("paused") and sync_session.has_never_sync(session):
+                pass  # idle: costs nothing, and the next command resumes it
             elif (
                 not beta_connected
                 or session.get("lastError")
@@ -522,6 +524,10 @@ def _collect_cinna_sessions(
     for s in sessions:
         name = s.get("name")
         if not name or not name.startswith("cinna-"):
+            continue
+        if s.get("paused") and name in by_name and sync_session.has_never_sync(s):
+            # Ending it would lose the sync history, so that edits waiting for the
+            # next command would come back as conflicts.
             continue
         entry = by_name.get(name)
         if entry is not None:

@@ -15,6 +15,7 @@ import httpx
 from cinna import __version__
 from cinna import console
 from cinna import sync_session
+from cinna.sync_scope import human_size
 from cinna.client import PlatformClient
 from cinna.config import (
     find_workspace_root,
@@ -26,7 +27,6 @@ from cinna.artifacts import artifacts
 from cinna.dashboards import dashboards
 from cinna.delegation import delegation
 from cinna.errors import EXIT_ERROR, CinnaExit, NetworkError
-from cinna.mcp_proxy import run_mcp_proxy
 from cinna.mutagen_runtime import ensure_mutagen_ready
 
 logger = logging.getLogger("cinna.exec")
@@ -386,6 +386,39 @@ def account_status():
     run_account_status()
 
 
+@account.command(name="synced-agents")
+@click.option("--sizes", is_flag=True, help="Add sizes on disk (slower).")
+@no_input_option
+@json_option
+def account_synced_agents(sizes: bool):
+    """List this account's locally synced agents: state, last sync, held-back folders."""
+    from cinna.account import find_account_root, list_child_workspaces
+    from cinna.sync_overview import SCHEMA, running_sessions, synced_agent
+
+    children = list_child_workspaces(find_account_root())
+    sessions = running_sessions()
+    agents = [synced_agent(root, config, sessions, sizes) for root, config in children]
+    if console.json_mode:
+        console.emit_result(schema=SCHEMA, agents=agents)
+        return
+    from rich.table import Table
+
+    table = Table(title=f"Synced agents ({len(agents)})")
+    for column in ("Agent", "State", "Last sync", "Held back", *(("Size", "Can be freed") if sizes else ())):
+        table.add_column(column)
+    for a in agents:
+        row = [
+            a["name"],
+            a["state"] + (f": {a['detail']}" if a["detail"] else ""),
+            a["last_sync_at"] or "–",
+            ", ".join(f"{h['path']} ({human_size(h['size'])})" for h in a["held_back"]) or "–",
+        ]
+        if sizes:
+            row += [human_size(a["sizes"]["workspace"]), human_size(a["sizes"]["reclaimable"])]
+        table.add_row(*row)
+    console.console.print(table)
+
+
 @account.command(name="refresh-context")
 def account_refresh_context():
     """Re-download the context package and replace ``context/``.
@@ -743,15 +776,55 @@ def agent_sync(agent_ref: str, name: str | None):
 
 @agent.command(name="unsync")
 @click.argument("agent_ref")
-def agent_unsync(agent_ref: str):
+@click.option(
+    "--delete-files",
+    is_flag=True,
+    help="Also delete the local files, once everything in them is in the container.",
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt")
+@no_input_option
+@json_option
+def agent_unsync(agent_ref: str, delete_files: bool, yes: bool):
     """Detach AGENT_REF's workspace: stop sync, revoke its token, clean up.
 
     Equivalent to ``cinna disconnect`` inside ``agents/<slug>/`` plus a
     server-side revoke of the minted token. Workspace files are preserved.
+
+    With ``--delete-files`` the local copy goes too; the cloud agent keeps
+    everything. Local edits are synced first. If that fails, or a conflict or a
+    file that exists only here remains, nothing changes (code
+    ``unsynced_changes``).
     """
     from cinna.account import run_agent_unsync
 
-    run_agent_unsync(agent_ref)
+    run_agent_unsync(agent_ref, delete_files=delete_files, yes=yes)
+
+
+@agent.command(name="free-space")
+@click.argument("agent_ref")
+@no_input_option
+@json_option
+def agent_free_space(agent_ref: str):
+    """Remove AGENT_REF's fetched files and old local runtime data.
+
+    Deletes ``fetched/`` and local copies in folders that do not sync live
+    (``app-data/``, ``logs/``, …), when the container has the same file or a newer
+    one. Files that exist or were changed only here are kept and listed. The
+    container is never touched.
+    """
+    from cinna.sync_files import free_space
+
+    root, config = _resolve_sync_target(agent_ref)
+    with console.spinner("Comparing with the container…"):
+        result = free_space(config, root)
+    if console.json_mode:
+        console.emit_result(**result)
+        return
+    console.status(f"Freed {human_size(result['freed_bytes'])}.")
+    for item in result["kept"][:50]:
+        console.warn(f"Kept {item['path']}: {item['reason']}")
+    if len(result["kept"]) > 50:
+        console.warn(f"… and {len(result['kept']) - 50} more kept.")
 
 
 @agent.command(name="create")
@@ -2660,8 +2733,11 @@ _REMOTE_WORKSPACE = "/app/workspace"
     show_default=True,
     help="Remote working directory the command starts in.",
 )
+@click.option("--no-sync", is_flag=True, help="Run what the container has, without syncing local edits first.")
 @click.argument("command", nargs=-1, required=True)
-def exec_cmd(timeout: int, agent_ref: str | None, cwd: str, command: tuple[str, ...]):
+def exec_cmd(
+    timeout: int, agent_ref: str | None, cwd: str, no_sync: bool, command: tuple[str, ...]
+):
     """Run a command in the remote agent environment.
 
     Output streams back in real time via the platform. Exit code matches the
@@ -2678,6 +2754,9 @@ def exec_cmd(timeout: int, agent_ref: str | None, cwd: str, command: tuple[str, 
     ordinary single-level quoting, exactly as for a local command. The command
     must be a program, not a shell builtin; for pipes, redirects or ``&&`` hand
     a snippet to a shell: cinna exec sh -c 'a | b'.
+
+    When this machine syncs the agent, local edits are flushed first, and the
+    command does not run if that fails (``--no-sync`` skips it).
 
     With ``--agent``, runs from an account workspace against the named synced
     agent (using that child workspace's own token). The agent must already be
@@ -2706,11 +2785,13 @@ def exec_cmd(timeout: int, agent_ref: str | None, cwd: str, command: tuple[str, 
                 f"Agent '{agent_ref}' is not synced in this account workspace.\n"
                 f"Run 'cinna agent sync {agent_ref}' first."
             )
-        _root, config = resolved
+        root, config = resolved
     else:
         root = find_workspace_root()
         config = load_config(root)
 
+    if not no_sync:
+        sync_session.sync_before_run(config, root)
     exit_code = _run_remote_exec(config, _remote_command(cwd, command), timeout=timeout)
     sys.exit(exit_code)
 
@@ -2920,6 +3001,7 @@ def _run_remote_exec(config, command_str: str, timeout: int = 1800) -> int:
     is_flag=True,
     help="With --board: start a new dashboard chat instead of continuing the current one.",
 )
+@click.option("--no-sync", is_flag=True, help="Talk to what the container has, without syncing local edits first.")
 @click.argument("message", nargs=-1, type=click.UNPROCESSED)
 def chat_cmd(
     agent_ref: str | None,
@@ -2939,6 +3021,7 @@ def chat_cmd(
     focus_ref: str | None,
     context_json: str | None,
     new_chat: bool,
+    no_sync: bool,
     message: tuple[str, ...],
 ):
     """Chat with an agent through a real platform session.
@@ -3056,6 +3139,7 @@ def chat_cmd(
         focus_ref=focus_ref,
         context_json=context_json,
         new_chat=new_chat,
+        no_sync=no_sync,
     )
 
 
@@ -3869,6 +3953,7 @@ def sync_resolve(prefer: str, agent_ref: str | None):
             "No sync session is running. Start one with 'cinna dev' or "
             "'cinna sync push' first."
         )
+    sync_session.ensure_session(config, root)  # it may be paused
 
     remote_delete = _make_remote_deleter(config) if prefer == "local" else None
     with console.spinner(f"Resolving conflicts in favor of {prefer}…"):
@@ -3888,6 +3973,166 @@ def sync_resolve(prefer: str, agent_ref: str | None):
             f"{len(res.remaining)} conflict(s) could not be resolved: "
             f"{', '.join(res.remaining)}"
         )
+
+
+_sync_agent_option = click.option(
+    "--agent", "agent_ref", default=None, help="Target a synced agent from the account root"
+)
+
+
+@sync.command("ls")
+@click.argument("path", default="")
+@click.option("--since", default=None, metavar="7d", help="Only files changed since: 7d, 12h, 30m, 2w or an ISO date.")
+@click.option("--depth", type=click.IntRange(0, 20), default=1, show_default=True, help="Levels to list; 0 prints totals only.")
+@_sync_agent_option
+@no_input_option
+@json_option
+def sync_ls(path: str, since: str | None, depth: int, agent_ref: str | None):
+    """List files in the container with sizes and dates. Downloads nothing."""
+    from cinna.sync_files import ls
+
+    _root, config = _resolve_sync_target(agent_ref)
+    data = ls(config, path, since, depth)
+    if console.json_mode:
+        console.emit_result(**data)
+        return
+    for e in data.get("entries") or []:
+        name = e["path"] + ("/" if e["type"] == "dir" else "")
+        files = f"{e['files']} files" if e["type"] == "dir" else ""
+        click.echo(
+            f"{human_size(e['size']):>10}  {(e.get('modified_at') or '')[:16]:16}  {files:>12}  {name}"
+        )
+    more = " (list cut at 1000 entries; name a subfolder)" if data.get("truncated") else ""
+    click.echo(f"Total: {data.get('total_files')} file(s), {human_size(data.get('total_size') or 0)}{more}")
+
+
+@sync.command("get")
+@click.argument("path")
+@click.option("--since", default=None, metavar="7d", help="Only files changed since: 7d, 12h, 30m, 2w or an ISO date.")
+@click.option("--max-size", default="50MB", show_default=True, help="Refuse to fetch more than this.")
+@_sync_agent_option
+@no_input_option
+@json_option
+def sync_get(path: str, since: str | None, max_size: str, agent_ref: str | None):
+    """Fetch a one-time copy of PATH from the container into fetched/.
+
+    ``fetched/`` sits beside ``workspace/`` and is not synced: editing a copy
+    there changes nothing in the container.
+    """
+    from cinna.sync_files import get
+
+    root, config = _resolve_sync_target(agent_ref)
+    result = get(config, root, path, since, max_size)
+    if result["files"]:
+        console.status(f"Fetched {result['files']} file(s) to {result['path']}")
+    else:
+        console.status("No files to fetch.")
+    console.emit_result(**result)
+
+
+@sync.command("put")
+@click.argument("file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument("path")
+@click.option("--force", is_flag=True, help="Overwrite a file that exists (it may be live user data).")
+@_sync_agent_option
+@no_input_option
+@json_option
+def sync_put(file: Path, path: str, force: bool, agent_ref: str | None):
+    """Upload FILE to an on-request PATH in the container (at most 100 MB).
+
+    A PATH ending in / is a folder. Paths that sync live are refused: copy the
+    file into workspace/ instead.
+    """
+    from cinna.sync_files import put
+
+    root, config = _resolve_sync_target(agent_ref)
+    result = put(config, root, file, path, force)
+    console.status(f"Uploaded {result['path']} ({human_size(result['size'])})")
+    console.emit_result(**result)
+
+
+@sync.command("scope")
+@click.option("--auto", multiple=True, metavar="PATH", help="Sync PATH live.")
+@click.option("--on-request", multiple=True, metavar="PATH", help="Keep PATH out of live sync.")
+@_sync_agent_option
+@no_input_option
+@json_option
+def sync_scope_cmd(auto: tuple[str, ...], on_request: tuple[str, ...], agent_ref: str | None):
+    """Show what syncs live, or change it.
+
+    ``--auto`` / ``--on-request`` edit the ``sync`` section of
+    ``workspace/cinna-agent.json`` (created when missing). The most specific path
+    wins. A change applies at the next sync command.
+    """
+    from cinna import sync_scope
+    from cinna.sync_files import edit_scope
+
+    root, config = _resolve_sync_target(agent_ref)
+    if auto or on_request:
+        edit_scope(config, root, list(auto), list(on_request))
+    scope = sync_scope.load(root)
+    classes = scope.classes()
+    result = {
+        "auto": sorted(p for p, c in classes.items() if c == "auto"),
+        "on_request": sorted(p for p, c in classes.items() if c == "on_request"),
+        "never": list(sync_scope.NEVER_SYNC),
+        "held_back": [{"path": h.path, "size": h.size} for h in scope.held],
+        "warnings": scope.warnings,
+    }
+    if console.json_mode:
+        console.emit_result(**result)
+        return
+    for text in scope.warnings:
+        console.warn(text)
+    extra = f" Also: {', '.join(result['auto'])}" if result["auto"] else ""
+    click.echo(f"Live:       everything not listed below.{extra}")
+    click.echo(f"On request: {', '.join(result['on_request'])}")
+    click.echo(f"Never:      {', '.join(p.strip('/') for p in result['never'])}")
+    sync_session.report_held(scope)
+    if auto or on_request:
+        console.status("Saved. It applies at the next sync command, e.g. 'cinna sync push'.")
+
+
+@sync.command("sessions")
+@no_input_option
+@json_option
+def sync_sessions():
+    """List every Mutagen session on this machine. Works anywhere.
+
+    Never starts the Mutagen daemon (that would resume every saved session): no
+    daemon, no sessions.
+    """
+    from cinna.sync_overview import SCHEMA, list_sessions
+
+    sessions = list_sessions()
+    if console.json_mode:
+        console.emit_result(schema=SCHEMA, sessions=sessions)
+        return
+    if not sessions:
+        console.status("No sync sessions are running.")
+    for s in sessions:
+        click.echo(
+            f"{s['state']:10}  {s['agent_name'] or s['name'] or '?'}  "
+            f"{s['workspace_path'] or ''}  {s['identifier']}"
+        )
+
+
+@sync.command("stop")
+@click.argument("identifier")
+@no_input_option
+@json_option
+def sync_stop(identifier: str):
+    """Pause one Mutagen session by its identifier (see 'cinna sync sessions').
+
+    Nothing is lost: the next cinna command for that agent resumes it.
+    """
+    from cinna.sync_overview import stop_session
+
+    result = stop_session(identifier)
+    if console.json_mode:
+        console.emit_result(**result)
+    else:
+        console.status(f"Paused {identifier}.")
 
 
 # ─── git versioning ────────────────────────────────────────────────────────
@@ -4367,6 +4612,8 @@ def completion(shell: str | None, install: bool):
 @cli.command(name="mcp-proxy", hidden=True)
 def mcp_proxy():
     """Run MCP stdio server for knowledge queries. Called by Claude Code, not directly."""
+    from cinna.mcp_proxy import run_mcp_proxy  # slow to import
+
     run_mcp_proxy()
 
 

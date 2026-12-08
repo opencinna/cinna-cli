@@ -555,9 +555,9 @@ def test_probe_token_statuses_classifies_responses(monkeypatch):
 
 
 def test_sync_group_removed_commands_not_registered(runner):
-    """`cinna sync start/stop/pause/resume` were removed in favour of
-    `cinna dev`. The sync group should only expose read-only inspectors."""
-    for removed in ("start", "stop", "pause", "resume"):
+    """`cinna sync start/pause/resume` were removed in favour of `cinna dev`.
+    (`stop` is back, with another meaning: pause one session by identifier.)"""
+    for removed in ("start", "pause", "resume"):
         result = runner.invoke(cli, ["sync", removed])
         assert result.exit_code != 0, f"sync {removed} should no longer exist"
 
@@ -565,8 +565,8 @@ def test_sync_group_removed_commands_not_registered(runner):
     assert help_result.exit_code == 0
     assert "status" in help_result.output
     assert "conflicts" in help_result.output
-    for removed in ("start", "stop", "pause", "resume"):
-        assert f"  {removed}" not in help_result.output
+    for removed in ("start", "pause", "resume"):
+        assert f"\n  {removed}" not in help_result.output
 
 
 @patch("cinna.main.sync_session.list_conflicts")
@@ -659,12 +659,13 @@ def test_sync_push_force_resolves_local_first(
     mock_flush.assert_called_once()
 
 
+@patch("cinna.main.sync_session.ensure_session")
 @patch("cinna.main.sync_session.resolve_conflicts")
 @patch("cinna.main.sync_session.status")
 @patch("cinna.main.find_workspace_root")
 @patch("cinna.main.load_config")
 def test_sync_resolve_prefer_remote(
-    mock_load, mock_find, mock_status, mock_resolve, runner, workspace_root, sample_config
+    mock_load, mock_find, mock_status, mock_resolve, mock_ensure, runner, workspace_root, sample_config
 ):
     from cinna.sync_session import ResolveResult, SyncStatus
 

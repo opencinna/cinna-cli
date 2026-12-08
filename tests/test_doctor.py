@@ -423,3 +423,20 @@ def test_halted_unscoped_session_is_left_to_the_terminate_steps(
     assert diagnose() == []
     _sessions.return_value = [_unscoped("agentold", "halted-on-root-deletion")]
     assert [f.category for f in diagnose()] == ["zombie_session"]
+
+
+@patch("cinna.main._probe_token_statuses", return_value={})
+@patch("cinna.doctor.sync_session.terminate_named", return_value=True)
+@patch("cinna.doctor.sync_session.list_all_sessions")
+def test_idle_paused_session_is_left_alone(_sessions, _term, _probe, runner, tmp_path):
+    """Ending it would turn edits waiting for the next command into conflicts."""
+    from cinna.sync_scope import Scope
+
+    _register_intact(tmp_path, "agentidle")
+    paused = {**_session("agentidle", "disconnected", beta_connected=False), "paused": True}
+    _sessions.return_value = [{**paused, "ignore": {"paths": Scope().patterns}}]
+    assert diagnose() == []
+    assert runner.invoke(cli, ["doctor", "--yes"]).exit_code == 0
+    _term.assert_not_called()
+    _sessions.return_value = [{**paused, "ignore": {}}]  # from 0.8.0: the only way to clear it
+    assert [f.category for f in diagnose()] == ["dead_remote"]

@@ -304,3 +304,90 @@ def test_an_invalid_section_means_the_defaults(world, capsys):
     world.sync()
     assert not (world.local / "app-data/d.txt").exists()
     assert "defaults apply" in " ".join(capsys.readouterr().out.split())
+
+
+# ─── overview and cleanup ──────────────────────────────────────────────────
+
+
+def test_sessions_never_starts_the_daemon(world):
+    from cinna import sync_overview
+
+    world.sync()
+    [row] = sync_overview.list_sessions()
+    assert (row["kind"], row["state"], row["agent_id"]) == ("cinna", "connected", "agent-123")
+    subprocess.run([mutagen_binary(), "daemon", "stop"], check=True, capture_output=True)
+    tunnels = len(world.core.headers)
+    assert sync_overview.list_sessions() == []
+    # A socket left behind by a crash.
+    import socket
+
+    sock = sync_overview.data_directory() / "daemon" / "daemon.sock"
+    sock.unlink(missing_ok=True)
+    stale = socket.socket(socket.AF_UNIX)
+    stale.bind(str(sock))
+    stale.close()
+    assert sync_overview.list_sessions() == []
+    time.sleep(1)
+    assert len(world.core.headers) == tunnels  # nothing resumed
+    sock.unlink(missing_ok=True)
+
+
+def test_stop_then_the_next_command_resumes(world):
+    from cinna import sync_overview
+
+    world.sync()
+    identifier = world.sessions()[0]["identifier"]
+    assert sync_overview.stop_session(identifier)["state"] == "paused"
+    put(world.local, "a.py")
+    world.sync()
+    assert (world.remote / "a.py").exists()
+    assert world.sessions()[0]["identifier"] == identifier
+
+
+def _compare_locally(world, monkeypatch):
+    from cinna import sync_files
+
+    def compare(_config, root, files):
+        ws = workspace_dir(root)
+        return {
+            f: "s" if (r := world.remote / f.relative_to(ws)).is_file() and r.read_bytes() == f.read_bytes() else "m"
+            for f in files
+        }
+
+    monkeypatch.setattr(sync_files, "compare_with_container", compare)
+
+
+def test_removing_the_local_copy_leaves_the_container_whole(world, monkeypatch):
+    from cinna import sync_files
+
+    _compare_locally(world, monkeypatch)
+    put(world.local, "main.py")
+    put(world.local, "logs/l")
+    put(world.remote, "logs/l")
+    put(world.remote, "credentials/c")
+    world.sync()
+    put(world.local, "late.py")
+    before = {**tree(world.remote), "late.py": "x"}
+    with sync_session.locked(world.config):
+        sync_files.require_synced(world.config, world.root, world.root)
+        sync_session.stop(world.config)
+        sync_files.require_no_session(world.config, world.root)
+        shutil.rmtree(world.local)
+    time.sleep(2)
+    assert tree(world.remote) == before
+
+
+def test_free_space_under_a_live_session_reaches_nothing(world, monkeypatch):
+    from cinna import sync_files
+
+    _compare_locally(world, monkeypatch)
+    for base in (world.local, world.remote):
+        put(base, "app-data/storage/d.db")
+        put(base, "main.py")
+    world.sync()
+    before = tree(world.remote)
+    result = sync_files.free_space(world.config, world.root)
+    assert result["freed_bytes"] == 1 and not result["kept"]
+    world.sync()
+    assert tree(world.remote) == before
+    assert set(tree(world.local)) == {"main.py"}
