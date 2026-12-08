@@ -94,30 +94,85 @@ CLOSE_SUSPENDED = 4409
 PAUSE_GRACE_SECONDS = 10.0
 PAUSE_MIN_SECONDS = 1.5
 _RECORD_EVERY_SECONDS = 30.0
+# How often a foreground tunnel checks that its ``cinna dev`` is still there.
+DEV_CHECK_SECONDS = 30.0
 
 
 def _sync_headers(agent_id: str) -> list[tuple[str, str]]:
+    """A session from 0.8.0 or older does not announce ``pause``: it also syncs
+    ``credentials/``, so resuming it later is not always safe."""
+    from cinna.mutagen_files import has_old_session
     from cinna.sync_state import is_foreground
 
     mode = "foreground" if is_foreground(agent_id) else "background"
-    return [("X-Cinna-Sync-Caps", "pause"), ("X-Cinna-Sync-Mode", mode)]
+    caps = [] if has_old_session(agent_id) else [("X-Cinna-Sync-Caps", "pause")]
+    return [*caps, ("X-Cinna-Sync-Mode", mode)]
+
+
+def _mutagen_env() -> dict[str, str]:
+    env = {**os.environ, "MUTAGEN_DISABLE_AUTOSTART": "1"}
+    # Mutagen sets this for its ssh child. A mutagen command that inherits it acts
+    # as a password prompter instead of running.
+    env.pop("MUTAGEN_PROMPTER", None)
+    return env
+
+
+def _is_watching(agent_id: str) -> bool:
+    """Whether Mutagen is between sync cycles. Unknown counts as no."""
+    from cinna.mutagen_names import mutagen_binary, session_name
+
+    try:
+        result = subprocess.run(
+            [mutagen_binary(), "sync", "list", "--template", "{{json .}}", session_name(agent_id)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=_mutagen_env(),
+            timeout=10,
+        )
+        sessions = json.loads(result.stdout)
+        return bool(sessions) and all(s.get("status") == "watching" for s in sessions)
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+async def _dev_is_gone(agent_id: str, last_data) -> None:
+    """Returns once no ``cinna dev`` is open any more and nothing is going on.
+
+    Core reads the mode only when the tunnel opens, so after a killed ``cinna dev``
+    it would stay "foreground", and the container awake, for good. Ending the tunnel
+    makes Mutagen reconnect as background. A normal quit holds the session lock until
+    it has ended the session itself.
+    """
+    from cinna.sync_state import is_busy, is_foreground
+
+    while True:
+        await asyncio.sleep(DEV_CHECK_SECONDS)
+        if time.monotonic() - last_data() < DEV_CHECK_SECONDS:
+            continue
+        if is_foreground(agent_id) or is_busy(agent_id):
+            continue
+        if not await asyncio.to_thread(_is_watching, agent_id):
+            continue
+        # Again: asking Mutagen took a moment.
+        if (
+            time.monotonic() - last_data() >= DEV_CHECK_SECONDS
+            and not is_foreground(agent_id)
+            and not is_busy(agent_id)
+        ):
+            return
 
 
 def _start_pause(agent_id: str) -> subprocess.Popen | None:
     """``mutagen sync pause`` in a process of its own: pausing ends this one."""
     from cinna.mutagen_names import mutagen_binary, session_name
 
-    env = {**os.environ, "MUTAGEN_DISABLE_AUTOSTART": "1"}
-    # Mutagen sets this for its ssh child. A mutagen command that inherits it acts
-    # as a password prompter instead of running.
-    env.pop("MUTAGEN_PROMPTER", None)
     try:
         return subprocess.Popen(
             [mutagen_binary(), "sync", "pause", session_name(agent_id)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=env,
+            env=_mutagen_env(),
             start_new_session=True,
         )
     except OSError as exc:
@@ -157,9 +212,11 @@ async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
         )
         return 1
 
+    from cinna.mutagen_files import has_old_session
     from cinna.sync_state import record_sync
 
-    headers = [("Authorization", f"Bearer {token}"), *_sync_headers(agent_id)]
+    sync_headers = _sync_headers(agent_id)
+    headers = [("Authorization", f"Bearer {token}"), *sync_headers]
     try:
         connection = await websockets.connect(
             ws_url,
@@ -204,7 +261,9 @@ async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
                         talking.set()
                         continue  # only waiting for Mutagen to close the pipe
                     try:
+                        last_data[0] = float("inf")  # a slow send is a transfer too
                         await ws.send(data)
+                        last_data[0] = time.monotonic()
                     except Exception as exc:  # noqa: BLE001
                         sys.stderr.write(f"cinna-sync-ssh: stdin pump ended: {exc}\n")
                         talking.set()
@@ -218,6 +277,7 @@ async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
             try:
                 async for message in ws:
                     now = time.monotonic()
+                    last_data[0] = max(last_data[0], now)
                     if recorded is None or now - recorded >= _RECORD_EVERY_SECONDS:
                         recorded = now
                         record_sync(agent_id)
@@ -231,15 +291,23 @@ async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
             finally:
                 ws_closed.set()
 
+        last_data = [time.monotonic()]
         ws_closed = asyncio.Event()
         talking = asyncio.Event()
         pump_stdin = asyncio.create_task(stdin_to_ws())
         pump_out = asyncio.create_task(ws_to_stdout())
 
-        done, pending = await asyncio.wait(
-            [pump_stdin, pump_out], return_when=asyncio.FIRST_COMPLETED
-        )
-        if pump_out in done and ws.close_code in (CLOSE_IDLE, CLOSE_SUSPENDED):
+        tasks = [pump_stdin, pump_out]
+        # Only a tunnel that can be closed as idle gains from being background.
+        if sync_headers == [("X-Cinna-Sync-Caps", "pause"), ("X-Cinna-Sync-Mode", "foreground")]:
+            tasks.append(asyncio.create_task(_dev_is_gone(agent_id, lambda: last_data[0])))
+
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if (
+            pump_out in done
+            and ws.close_code in (CLOSE_IDLE, CLOSE_SUSPENDED)
+            and not has_old_session(agent_id)  # it was still being created at connect
+        ):
             await _pause_and_wait(agent_id, pump_stdin, talking)
         for task in pending:
             task.cancel()

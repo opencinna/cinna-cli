@@ -34,7 +34,7 @@ def test_defaults_and_never_last():
 
 
 @pytest.mark.parametrize("raw", [
-    "/etc/passwd", "../outside/", "a/../b", "logs/*.log", "credentials/", "Credentials",
+    "/etc/passwd", "C:x", "../outside/", "a/../b", "logs/*.log", "credentials/", "Credentials",
     "credentials/x", "a/node_modules/", ".DS_Store", "", "/", ".", "!x", "a//b", "a[1]", 3, None,
 ])
 def test_one_bad_path_means_the_defaults(raw):

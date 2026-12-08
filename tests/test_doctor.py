@@ -438,5 +438,8 @@ def test_idle_paused_session_is_left_alone(_sessions, _term, _probe, runner, tmp
     assert diagnose() == []
     assert runner.invoke(cli, ["doctor", "--yes"]).exit_code == 0
     _term.assert_not_called()
-    _sessions.return_value = [{**paused, "ignore": {}}]  # from 0.8.0: the only way to clear it
+    _sessions.return_value = [{**paused, "ignore": {}}]  # from 0.8.0
+    with patch("cinna.doctor.sync_session._why_not_resume", return_value=None):
+        assert [f.category for f in diagnose()] == ["unscoped_session"]
+    # Its history is unreadable here, so ending it is the only way.
     assert [f.category for f in diagnose()] == ["dead_remote"]

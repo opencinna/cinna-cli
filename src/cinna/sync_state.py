@@ -107,6 +107,20 @@ def is_foreground(agent_id: str) -> bool:
     return True
 
 
+def is_busy(agent_id: str) -> bool:
+    """Whether a command is working on this agent's session right now."""
+    if fcntl is None:
+        return False
+    try:
+        with open(_path(agent_id, ".lock")) as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def set_wanted(agent_id: str, wanted: bool) -> None:
     """Set while a session is being replaced. If that fails half-way, ``exec`` still
     knows that this agent syncs here and does not run old code."""

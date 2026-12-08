@@ -14,9 +14,10 @@ sessions. It heals the failure modes that accumulate over time:
     (``connecting-beta`` / beta polling error). Terminated.
   * **orphan_session** — a ``cinna-*`` session with no registry entry at all.
     Terminated.
-  * **unscoped_session** — a working session created without the ignore list
-    (cinna-cli up to 0.8.0), so it also syncs ``credentials/`` and caches.
-    Replaced through ``sync_session.migrate_session``.
+  * **unscoped_session** — a working or paused session created without the ignore
+    list (cinna-cli up to 0.8.0), so it also syncs ``credentials/`` and caches.
+    Replaced through ``sync_session.migrate_session``. A paused one that cannot be
+    resumed safely counts as ``dead_remote``.
   * **token_remint**   — an expired CLI token on an account-managed workspace.
     Re-minted automatically through the parent account token (no paste).
   * **token_report**   — an expired CLI token on a standalone workspace, which
@@ -197,7 +198,21 @@ def _make_stale_fix(
 
 def _make_migrate(workspace_root: Path) -> Callable[[], str]:
     def apply() -> str:
-        sync_session.migrate_session(load_config(workspace_root))
+        config = load_config(workspace_root)
+        if sync_session.status(config).state != "paused":
+            sync_session.migrate_session(config)
+            return "session replaced; credentials/ and caches no longer sync"
+        try:
+            sync_session.wake(config, workspace_root)
+            sync_session.migrate_session(config)
+        except click.ClickException as exc:
+            # Paused, it would stop every command for good. Ending it deletes nothing.
+            if not sync_session.terminate_named(sync_session.session_name(config.agent_id), config):
+                raise
+            return (
+                f"could not be replaced ({exc.format_message().splitlines()[0]}), so it was "
+                "ended; edits made while it was paused may show as conflicts"
+            )
         return "session replaced; credentials/ and caches no longer sync"
 
     return apply
@@ -312,7 +327,18 @@ def diagnose() -> list[Finding]:
                 )
             elif session.get("paused") and sync_session.has_never_sync(session):
                 pass  # idle: costs nothing, and the next command resumes it
-            elif (
+            elif session.get("paused") and (reason := sync_session._why_not_resume(session)):
+                findings.append(
+                    Finding(
+                        "dead_remote",
+                        label,
+                        f"paused session from an older cinna-cli: {reason}",
+                        "terminate session (edits made while paused may become conflicts)",
+                        _make_terminate(sname, cfg),
+                        session=sname,
+                    )
+                )
+            elif not session.get("paused") and (
                 not beta_connected
                 or session.get("lastError")
                 or status.startswith("connecting")
@@ -525,7 +551,7 @@ def _collect_cinna_sessions(
         name = s.get("name")
         if not name or not name.startswith("cinna-"):
             continue
-        if s.get("paused") and name in by_name and sync_session.has_never_sync(s):
+        if s.get("paused") and name in by_name:
             # Ending it would lose the sync history, so that edits waiting for the
             # next command would come back as conflicts.
             continue

@@ -615,7 +615,8 @@ def test_flush_reconnects_a_session_that_lost_its_environment(mock_find, mock_ru
     def run(args, config, **kw):
         if args[:2] == ["sync", "flush"]:
             return next(flushes)
-        return MagicMock(returncode=0, stderr="", stdout="")
+        # A real `sync list` answers JSON; the resume is checked against it first.
+        return MagicMock(returncode=0, stderr="", stdout="[]")
 
     mock_run.side_effect = run
     mock_find.side_effect = [_session("connecting-beta", _EOF_ERROR), _session("watching"), _session("watching")]

@@ -1,11 +1,14 @@
 """``sync ls/get/put/scope``, ``sync_before_run``, ``free-space`` and ``unsync
 --delete-files`` against mocked routes."""
 
+import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 import zipfile
 
 import click
@@ -18,7 +21,7 @@ from cinna import sync_files, sync_session, sync_state
 from cinna.config import workspace_dir
 from cinna.errors import CinnaExit
 from cinna.main import cli
-from cinna.sync_scope import MB, Scope
+from cinna.sync_scope import MB, Scope, add_synced_copies
 from cinna.sync_session import SyncStatus, session_name
 
 API = "https://platform.example.com/api/v1/cli/agents/agent-123"
@@ -114,8 +117,17 @@ def test_put(run, workspace_root):
 
 
 @respx.mock
-def test_scope_creates_and_edits_the_manifest(run, workspace_root):
-    entries = respx.get(f"{API}/workspace/entries").mock(return_value=totals())
+def test_scope_creates_and_edits_the_manifest(run, workspace_root, monkeypatch):
+    """Without the file routes: an older server or environment has only exec."""
+    for route in ("entries", "archive"):
+        respx.get(f"{API}/workspace/{route}").mock(return_value=httpx.Response(501))
+    answer = ["cinna-manifest:no\n"]
+
+    def stream_exec(*_a, **_k):
+        yield {"type": "tool_result_delta", "content": answer[0]}
+        yield {"type": "done", "exit_code": 0}
+
+    monkeypatch.setattr("cinna.client.PlatformClient.stream_exec", stream_exec)
     code, out = run("sync", "scope", "--auto", "app-data/memory/", "--json")
     assert code == 0 and out["auto"] == ["app-data/memory"]
     path = workspace_dir(workspace_root) / "cinna-agent.json"
@@ -126,9 +138,48 @@ def test_scope_creates_and_edits_the_manifest(run, workspace_root):
     assert json.loads(path.read_text())["sync"] == {"auto": ["x/"], "on_request": ["app-data/memory/"]}
     assert run("sync", "scope", "--auto", "credentials/", "--json")[0] == 2
     path.unlink()
-    entries.mock(return_value=httpx.Response(200, json={"entries": [{"path": "cinna-agent.json"}]}))
-    assert "sync pull" in run("sync", "scope", "--auto", "x", "--json")[1]["detail"]
-    assert not path.exists()
+    for text, expected in (("cinna-manifest:yes", "sync pull"), ("", "Could not check")):
+        answer[0] = text
+        assert expected in run("sync", "scope", "--auto", "x", "--json")[1]["detail"]
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("name, slug", [
+    ("x", "agent-x"), ("Моя", "agent"), ("a" * 62 + " b" * 30, "a" * 62), ("My Agent", "my-agent"),
+])
+def test_manifest_slug_fits_the_kit_schema(name, slug):
+    assert sync_files.manifest_slug(name) == slug
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}", slug)
+
+
+def test_fetched_files_get_their_utc_dates(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(zipfile.ZipInfo("a", (2026, 1, 2, 3, 4, 6)), "x")
+        sync_files._extract(buf, tmp_path)
+        assert (tmp_path / "a").stat().st_mtime == 1767323046
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@respx.mock
+def test_size_guard_names_the_rebuild_and_not_put(sample_config, workspace_root, monkeypatch, capsys):
+    from .conftest import REAL_MEASURE_HELD
+
+    monkeypatch.setattr(sync_session, "measure_held", REAL_MEASURE_HELD)
+    respx.get(f"{API}/workspace/entries").mock(return_value=httpx.Response(
+        501, json={"detail": {"code": "environment_update_required", "message": "m"}}
+    ))
+    with open(workspace_dir(workspace_root) / "big.bin", "wb") as fh:
+        fh.truncate(101 * MB)
+    sync_session._check_sizes(sample_config, workspace_root)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "cinna agent rebuild-env" in out
+    assert "Not synced: big.bin" in out and "put" not in out
 
 
 # ─── exec and chat sync first ──────────────────────────────────────────────
@@ -239,18 +290,30 @@ def test_free_space_keeps_what_exists_only_here(container, sample_config, worksp
         write(base, "app-data/same", "same")
     write(ws, "logs/old.log", "old", age=100)
     write(container, "logs/old.log", "old and more")
-    write(ws, "logs/edited.log", "edit")
-    write(container, "logs/edited.log", "orig", age=100)
+    write(ws, "logs/edited.log", "edit", age=100)  # the agent kept writing
+    write(container, "logs/edited.log", "orig and more")
+    add_synced_copies(workspace_root, [
+        ("logs/old.log", hashlib.sha1(b"old").digest()),
+        ("logs/edited.log", hashlib.sha1(b"orig").digest()),
+    ])
+    write(ws, "logs/no-record.log", "x", age=100)
+    write(container, "logs/no-record.log", "y")
     write(ws, "uploads/only-here", "x")
     write(ws, "main.py", "code")
     result = sync_files.free_space(sample_config, workspace_root)
     assert result["freed_bytes"] == 5 + 4 + 3
     assert {k["path"]: k["reason"] for k in result["kept"]} == {
-        "logs/edited.log": "changed here", "uploads/only-here": "only here",
+        "logs/edited.log": "may have been changed here",
+        "logs/no-record.log": "may have been changed here",
+        "uploads/only-here": "only here",
     }
-    assert files(ws) == {"main.py", "logs/edited.log", "uploads/only-here"}
+    assert files(ws) == {"main.py", "logs/edited.log", "logs/no-record.log", "uploads/only-here"}
     assert (ws / "app-data/storage").is_dir()
-    assert files(container) == {"app-data/same", "logs/old.log", "logs/edited.log"}
+    assert files(container) == {
+        "app-data/same", "logs/old.log", "logs/edited.log", "logs/no-record.log"
+    }
+    err = _require(sample_config, workspace_root)
+    assert {"logs/edited.log", "logs/no-record.log"} <= set(err.extra["files"])
 
 
 def test_free_space_keeps_a_folder_a_session_still_syncs(

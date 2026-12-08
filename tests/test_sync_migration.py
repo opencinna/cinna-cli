@@ -153,12 +153,22 @@ def test_failed_flush_changes_nothing(run, stderr, fake):
 @pytest.mark.parametrize(
     "state", [{"paused": True}, {"status": "halted-on-root-deletion"}]
 )
-def test_paused_or_halted_session_is_not_even_flushed(run, state, fake):
+def test_halted_or_unreadable_paused_session_is_not_even_flushed(run, state, fake):
+    """The paused one has no archive here, so nothing proves a resume is safe."""
     fake.sessions[0].update(state)
     with pytest.raises(click.ClickException, match="Nothing was changed"):
         run(fake.config, fake.root)
     assert fake.log == []
     _unchanged(fake)
+
+
+def test_paused_session_is_paused_again_after_a_failed_flush(fake, monkeypatch):
+    monkeypatch.setattr(sync_session, "_why_not_resume", lambda _s: None)
+    fake.sessions[0]["paused"] = True
+    fake.flush_result = _ok(returncode=1, stderr="boom")
+    with pytest.raises(click.ClickException, match="Nothing was changed"):
+        sync_session.ensure_session(fake.config, fake.root)
+    assert fake.log == ["resume", "flush", "pause"] and fake.sessions[0]["paused"]
 
 
 @pytest.mark.parametrize(

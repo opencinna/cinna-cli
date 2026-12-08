@@ -17,7 +17,8 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 
 import click
 
@@ -28,7 +29,7 @@ from cinna.config import (
     upsert_agent_registry,
     workspace_dir,
 )
-from cinna import console, sync_scope, sync_state
+from cinna import console, mutagen_files, sync_scope, sync_state
 from cinna.mutagen_names import (  # session_name is re-exported
     MUTAGEN_BIN_ENV,
     has_saved_session,
@@ -261,7 +262,74 @@ def _must_not_run(session: dict) -> bool:
     if (session.get("status") or "").lower().startswith("halted"):
         return True
     wanted = (session.get("labels") or {}).get(ROOT_LABEL)
-    return bool(wanted) and _root_id(_local_dir(session)) != wanted
+    if wanted:
+        return _root_id(_local_dir(session)) != wanted
+    return _newer_than_session(session) is True
+
+
+def _newer_than_session(session: dict) -> bool | None:
+    """For a session from before the label: whether its local folder was created
+    after it. None when unknown (Linux has no creation date)."""
+    try:
+        born = _local_dir(session).stat().st_birthtime
+        created = datetime.strptime(session["creationTime"][:19], "%Y-%m-%dT%H:%M:%S")
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return born > created.replace(tzinfo=timezone.utc).timestamp() + 5
+
+
+def _why_not_resume(session: dict) -> str | None:
+    """Why resuming this paused session could delete files in the container that
+    nobody meant to delete there, or None.
+
+    A session with an out-of-date scope syncs paths the current scope leaves out
+    (``credentials/`` for one from 0.8.0 or older, ``app-data/`` for one from
+    0.8.1). A local cleanup of such a path, which no longer syncs as far as the user
+    knows, would arrive as a deletion. Its archive says what was there.
+    """
+    local = _local_dir(session)
+    if _must_not_run(session):
+        return f"{local} was deleted or replaced after the session was created"
+    unlabelled = not (session.get("labels") or {}).get(ROOT_LABEL)
+    if not unlabelled and has_never_sync(session) and scope_label(session) == sync_scope.load(
+        local.parent
+    ).digest:
+        return None
+    try:
+        synced = mutagen_files.archive(session["identifier"])
+        gone = mutagen_files.missing_locally(synced, local)
+    except (OSError, ValueError, KeyError) as exc:
+        return f"its history could not be read, so a local deletion cannot be ruled out ({exc})"
+    if "" in gone:
+        return f"{local} is missing"
+    if scope_label(session) != sync_scope.load(local.parent).digest:
+        scope = sync_scope.load(local.parent)
+        lost = [p for p in gone if sync_scope.never_synced(p, True) or scope.ignored(p, True)
+                or scope.ignored(p, False)]
+        if lost:
+            return (
+                f"{lost[0]} was deleted here since, and it no longer syncs live, but this "
+                "older session would still delete it in the container"
+            )
+    if unlabelled and _newer_than_session(session) is None:
+        files = [p for p, _digest in synced.files() if not sync_scope.never_synced(p, False)]
+        lost_paths = set(gone)
+        missing = [p for p in files if lost_paths & {p, *map(str, PurePosixPath(p).parents)}]
+        if len(missing) * 2 > len(files):
+            return f"most of its files are missing in {local}, which would delete them in the container"
+    return None
+
+
+def _refuse_unsafe_resume(config: CinnaConfig, sessions: list[dict]) -> None:
+    for s in sessions:
+        reason = _why_not_resume(s) if s.get("paused") else None
+        if reason:
+            raise click.ClickException(
+                f"Sync session {session_name(config.agent_id)} is paused and was not "
+                f"resumed: {reason}.\nNothing was changed. Put the files back and try "
+                "again, or let 'cinna doctor' end the session: that deletes nothing, "
+                "but edits made while it was paused can come back as conflicts."
+            )
 
 
 def _terminate_for_fresh(config: CinnaConfig, sessions: list[dict]) -> None:
@@ -439,6 +507,11 @@ def _ensure_locked(config: CinnaConfig, workspace_root: Path) -> None:
 
 
 def _resume(config: CinnaConfig) -> None:
+    sessions = query_sessions(config)
+    if sessions is None:
+        raise click.ClickException("The Mutagen daemon did not answer, so the session was not resumed.")
+    name = session_name(config.agent_id)
+    _refuse_unsafe_resume(config, [s for s in sessions if s.get("name") == name])
     result = _run_mutagen(["sync", "resume", session_name(config.agent_id)], config)
     if result.returncode != 0:
         # Not fatal here: the flush that follows reconnects or explains.
@@ -515,13 +588,19 @@ def _check_sizes(config: CinnaConfig, workspace_root: Path) -> None:
     """Decide which paths are too big to sync live, before a session is created or
     resumed. Not while one runs: that would cost a request per command."""
     previous = sync_scope.load_held(workspace_root)
-    held = measure_held(config, workspace_root)
+    problems: list[Exception] = []
+    held = measure_held(config, workspace_root, on_error=problems.append)
     if held is not None:
         held = sync_scope.keep_held_with_local_copy(workspace_root, held, previous)
     else:
+        outdated = any(getattr(p, "code", "") == "environment_update_required" for p in problems)
         console.warn(
-            "Folder sizes could not be checked, so a very large folder would sync "
-            "too. Details are in cinna.log."
+            "Folder sizes could not be checked, so a very large folder would sync too. "
+            + (
+                "The environment is out of date: run 'cinna agent rebuild-env <agent>'."
+                if outdated
+                else "Details are in cinna.log."
+            )
         )
         # Keep the last verdict, except for files that shrank here.
         local = workspace_dir(workspace_root)
@@ -546,7 +625,10 @@ def _check_sizes(config: CinnaConfig, workspace_root: Path) -> None:
 
 
 def measure_held(
-    config: CinnaConfig, workspace_root: Path, rules: dict[str, str] | None = None
+    config: CinnaConfig,
+    workspace_root: Path,
+    rules: dict[str, str] | None = None,
+    on_error=lambda _exc: None,
 ) -> list[sync_scope.Held] | None:
     """The size guard's verdict from core's folder sizes; None when unavailable."""
     from cinna.client import PlatformClient
@@ -566,6 +648,7 @@ def measure_held(
             )
     except Exception as exc:  # noqa: BLE001 — the guard must never block a sync
         logger.warning("size guard skipped: %s", exc)
+        on_error(exc)
         return None
 
 
@@ -574,7 +657,8 @@ def report_held(scope: Scope) -> None:
         if h.is_file:
             console.warn(
                 f"Not synced: {h.path} ({human_size(h.size)}). Single files over "
-                f"{human_size(MAX_FILE_SIZE)} never sync live; use 'cinna sync get' / 'put'."
+                f"{human_size(MAX_FILE_SIZE)} never sync live. 'cinna sync get' with "
+                "--max-size fetches the container's copy."
             )
         else:
             console.warn(
@@ -714,7 +798,12 @@ def reconnect(config: CinnaConfig, timeout: float = RECONNECT_TIMEOUT) -> SyncSt
     ran out — or as soon as the tunnel refuses the token (waiting cannot fix
     that; see ``heal_session``).
     """
-    if any(_must_not_run(s) for s in _named_sessions(config)):
+    sessions = query_sessions(config)
+    if sessions is None or any(
+        _must_not_run(s) or (s.get("paused") and _why_not_resume(s))
+        for s in sessions
+        if s.get("name") == session_name(config.agent_id)
+    ):
         return status(config)
     _run_mutagen(["sync", "resume", session_name(config.agent_id)], config)
     deadline = time.monotonic() + timeout
@@ -962,13 +1051,13 @@ def _not_settled(config: CinnaConfig, reason: str) -> click.ClickException:
     )
 
 
-def _require_syncable(config: CinnaConfig, sessions: list[dict]) -> None:
+def _refuse_halted(config: CinnaConfig, sessions: list[dict]) -> None:
     for s in sessions:
         status_text = (s.get("status") or "").lower()
         # Checked before the flush too: its reconnect resumes a halted session,
         # and one halted on a deleted local root must not run again.
-        if s.get("paused") or status_text.startswith("halted"):
-            raise _not_settled(config, "paused" if s.get("paused") else status_text)
+        if status_text.startswith("halted"):
+            raise _not_settled(config, status_text)
 
 
 def migrate_session(config: CinnaConfig) -> None:
@@ -984,7 +1073,8 @@ def migrate_session(config: CinnaConfig) -> None:
     is copied, one that differs becomes a conflict, and nothing is deleted. A path
     it no longer covers stays as it is on both sides.
 
-    A paused session with the ``NEVER_SYNC`` list must be resumed by the caller.
+    A paused session is resumed for the flush, unless that could delete files in the
+    container (``_why_not_resume``), and paused again when the flush fails.
     """
     with locked(config):
         _migrate_locked(config)
@@ -994,7 +1084,7 @@ def _migrate_locked(config: CinnaConfig) -> None:
     old = _named_sessions(config)
     if not old:
         return
-    _require_syncable(config, old)
+    _refuse_halted(config, old)
     local = _local_dir(old[0])
     if local.name != "workspace" or not all(_same_dir(_local_dir(s), local) for s in old):
         raise _not_settled(config, "its local folder is not one agent workspace")
@@ -1008,24 +1098,18 @@ def _migrate_locked(config: CinnaConfig) -> None:
         "Replacing the sync session: "
         + ("credentials/ and caches stop syncing..." if narrowed else "its scope changed...")
     )
-    for _ in range(3):
-        # A folder that is the same before and after the flush was synced whole.
-        before = credentials_fingerprint(workspace_root)
-        try:
-            flush(config, workspace_root=workspace_root, strict=True)
-        except click.ClickException as exc:
-            raise _not_settled(config, exc.format_message()) from exc
-        fingerprint = credentials_fingerprint(workspace_root)
-        if fingerprint == before:
-            break
-    settled = _named_sessions(config)
-    _require_syncable(config, settled)
-    if {s.get("identifier") for s in settled} != ids:
-        raise _not_settled(config, "another command replaced it meanwhile")
-    for s in settled:
-        ends = (s.get("alpha") or {}, s.get("beta") or {})
-        if s.get("lastError") or not all(e.get("connected") for e in ends):
-            raise _not_settled(config, s.get("lastError") or "disconnected")
+    paused = any(s.get("paused") for s in old)
+    if paused:
+        _resume(config)
+    try:
+        before, fingerprint, settled = _settle(config, workspace_root, ids)
+    except BaseException:
+        # Paused again, so it does not keep the container awake; a halted one stays
+        # visible as halted, for 'cinna doctor'.
+        now = [s for s in _named_sessions(config) if s.get("identifier") in ids]
+        if paused and not any((s.get("status") or "").startswith("halted") for s in now):
+            _run_mutagen(["sync", "pause", *sorted(ids)], config)
+        raise
 
     marker = _cleanup_marker(workspace_root)
     marker.unlink(missing_ok=True)
@@ -1044,6 +1128,7 @@ def _migrate_locked(config: CinnaConfig) -> None:
 
     if narrowed:
         _check_sizes(config, workspace_root)
+    _record_synced_copies(workspace_root, ids)
 
     # By identifier: a same-named session created meanwhile is not ours to end.
     sync_state.set_wanted(config.agent_id, True)
@@ -1055,6 +1140,45 @@ def _migrate_locked(config: CinnaConfig) -> None:
         )
     _create_session(config, workspace_root)
     finish_credentials_cleanup(config, workspace_root)
+
+
+def _record_synced_copies(workspace_root: Path, ids: set[str]) -> None:
+    """Remember the files that leave live sync now, as both sides last had them, so
+    that ``free-space`` can tell an old copy from a local edit."""
+    for identifier in ids:
+        try:
+            synced = mutagen_files.archive(identifier)
+            sync_scope.add_synced_copies(workspace_root, synced.files())
+        except (OSError, ValueError) as exc:
+            logger.warning("no record of synced copies: %s", exc)  # they are then kept
+
+
+def _settle(
+    config: CinnaConfig, workspace_root: Path, ids: set[str]
+) -> tuple[str | None, str | None, list[dict]]:
+    """Flush until everything is synced. Returns the ``credentials/`` fingerprint
+    before and after the last flush, and the sessions."""
+    for _ in range(3):
+        # A folder that is the same before and after the flush was synced whole.
+        before = credentials_fingerprint(workspace_root)
+        try:
+            flush(config, workspace_root=workspace_root, strict=True)
+        except click.ClickException as exc:
+            raise _not_settled(config, exc.format_message()) from exc
+        fingerprint = credentials_fingerprint(workspace_root)
+        if fingerprint == before:
+            break
+    settled = _named_sessions(config)
+    _refuse_halted(config, settled)
+    if any(s.get("paused") for s in settled):
+        raise _not_settled(config, "paused")
+    if {s.get("identifier") for s in settled} != ids:
+        raise _not_settled(config, "another command replaced it meanwhile")
+    for s in settled:
+        ends = (s.get("alpha") or {}, s.get("beta") or {})
+        if s.get("lastError") or not all(e.get("connected") for e in ends):
+            raise _not_settled(config, s.get("lastError") or "disconnected")
+    return before, fingerprint, settled
 
 
 def finish_credentials_cleanup(config: CinnaConfig, workspace_root: Path) -> None:
@@ -1210,13 +1334,17 @@ def run_foreground(config: CinnaConfig, workspace_root: Path) -> int:
         rc = 0
     finally:
         # Terminate the Mutagen session — sync does not outlive the TUI, unless
-        # another `cinna dev` took it over.
-        sync_state.clear_foreground(config.agent_id)
+        # another `cinna dev` took it over. The marker goes under the lock: a
+        # foreground tunnel that finds neither ends itself (``_dev_is_gone``).
         try:
-            if not sync_state.is_foreground(config.agent_id):
-                _finish_foreground(config)
+            with locked(config):
+                sync_state.clear_foreground(config.agent_id)
+                if not sync_state.is_foreground(config.agent_id):
+                    _finish_foreground(config)
         except Exception as exc:
             logger.debug("sync stop on foreground exit failed: %s", exc)
+        finally:
+            sync_state.clear_foreground(config.agent_id)
     return rc
 
 

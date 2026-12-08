@@ -510,3 +510,311 @@ def test_a_plain_file_named_credentials_does_not_sync(world):
     put(world.local, "a.py")
     world.sync()
     assert set(tree(world.remote)) == {"a.py"}
+
+
+# ─── sessions from 0.8.0 and older ─────────────────────────────────────────
+
+
+def old_session(world):
+    """As 0.8.0 created it, connected through the current shim."""
+    sync_session._register(world.config, world.root)
+    sync_session._run_mutagen(
+        ["sync", "create", "--name", "cinna-agent123", "--sync-mode=two-way-safe", "--ignore-vcs",
+         str(world.local), f"cinna@cinna-agent-{world.config.agent_id}:/app/workspace"],
+        world.config,
+    )
+    sync_session._run_mutagen(["sync", "flush", "cinna-agent123"], world.config)
+    # The daemon reconnects, as it does after an update or a reboot.
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    sync_session._run_mutagen(["sync", "resume", "cinna-agent123"], world.config)
+    world.wait("connected")
+
+
+@pytest.mark.parametrize("code", [4408, 4409])
+def test_an_old_session_is_never_paused_by_the_shim(world, code):
+    put(world.remote, "credentials/c.json")
+    old_session(world)
+    assert "x-cinna-sync-caps" not in world.core.headers[-1]
+    world.core.close_tunnels(code)
+    time.sleep(3)
+    assert sync_session.status(world.config).state == "connected"
+
+
+@pytest.mark.parametrize("entry", ["push", "dev", "exec", "doctor"])
+def test_a_paused_old_session_migrates_with_its_pending_edits(world, entry):
+    from cinna import doctor, sync_overview
+    from cinna.config import save_config
+
+    save_config(world.config, world.root)
+    put(world.remote, "credentials/é/c.json")
+    put(world.local, "a.py", "old")
+    put(world.local, "gone.py")
+    old_session(world)
+    sync_overview.stop_session(world.sessions()[0]["identifier"])
+    put(world.local, "a.py", "new")
+    (world.local / "gone.py").unlink()
+    if entry == "push":
+        world.sync()
+    elif entry == "dev":
+        sync_session.start(world.config, world.root)
+    elif entry == "exec":
+        sync_session.sync_before_run(world.config, world.root)
+    else:
+        [finding] = [f for f in doctor.diagnose() if f.session]
+        finding.apply()
+    assert sync_session.flush(world.config).conflict_count == 0
+    assert tree(world.remote) == {"a.py": "new", "credentials/é/c.json": "x"}
+    assert sync_session.has_never_sync(world.sessions()[0])
+    assert not (world.local / "credentials").exists()
+
+
+@pytest.mark.parametrize("change", ["folder", "file", "case", "link", "recreated"])
+def test_a_local_deletion_of_credentials_is_not_carried_over(world, change, tmp_path):
+    put(world.remote, "credentials/c.json")
+    put(world.remote, "credentials/d.json")
+    put(world.local, "a.py")
+    old_session(world)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    folder = world.local / "credentials"
+    if change == "folder":
+        shutil.rmtree(folder)
+    elif change == "file":
+        (folder / "c.json").unlink()
+    elif change == "case":
+        folder.rename(world.local / "tmp")
+        (world.local / "tmp").rename(world.local / "Credentials")
+    elif change == "link":
+        folder.rename(tmp_path / "elsewhere")
+        folder.symlink_to(tmp_path / "elsewhere")
+    else:
+        shutil.rmtree(world.local)
+        world.local.mkdir()
+        put(world.local, "new.py")
+    before = tree(world.remote)
+    for command in (
+        lambda: world.sync(),
+        lambda: sync_session.start(world.config, world.root),
+        lambda: sync_session.flush(world.config, workspace_root=world.root),
+    ):
+        with pytest.raises(Exception, match="(?s)not resumed.*(credentials|replaced).*Nothing was changed"):
+            command()
+    assert sync_session.reconnect(world.config).state == "paused"
+    assert tree(world.remote) == before
+
+
+def test_a_081_session_on_a_recreated_folder_starts_over(world):
+    """It has no ``cinna-root`` label yet."""
+    if not hasattr(world.local.stat(), "st_birthtime"):
+        pytest.skip("no creation dates here")
+    sync_session._register(world.config, world.root)
+    put(world.remote, "scripts/a.py")
+    sync_session._run_mutagen(
+        ["sync", "create", "--name", "cinna-agent123", "--sync-mode=two-way-safe",
+         *(f"--ignore={p}" for p in sync_scope.NEVER_SYNC), str(world.local),
+         f"cinna@cinna-agent-{world.config.agent_id}:/app/workspace"],
+        world.config,
+    )
+    sync_session.flush(world.config)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    time.sleep(6)
+    shutil.rmtree(world.local)
+    put(world.local, "new.py")
+    world.sync()
+    assert set(tree(world.remote)) == {"scripts/a.py", "new.py"} == set(tree(world.local))
+
+
+# ─── a killed cinna dev ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def quick_check(world):
+    """The real shim, checking every second instead of every 30."""
+    wrapper = sync_session._ensure_ssh_shim_dir() / "ssh"
+    script = (
+        f"#!/bin/sh\nexec {sys.executable} -c 'import sys; from cinna import sync_ssh_shim as s; "
+        "s.DEV_CHECK_SECONDS = 1.0; s.main()' \"$@\"\n"
+    )
+    wrapper.write_text(script)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(sync_session, "_ensure_ssh_shim_dir", lambda: wrapper.parent)
+        yield
+
+
+def modes(world):
+    return [h["x-cinna-sync-mode"] for h in world.core.headers]
+
+
+def test_a_killed_cinna_dev_reconnects_as_background(world, quick_check):
+    put(world.local, "a.py")
+    sync_session.start(world.config, world.root)
+    sync_session.flush(world.config)
+    sync_state.clear_foreground(world.config.agent_id)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; from cinna import sync_state as s; "
+         f"s.mark_foreground({world.config.agent_id!r}); print(1, flush=True); time.sleep(99)"],
+        stdout=subprocess.PIPE,
+    )
+    holder.stdout.readline()
+    tunnels = len(modes(world))
+    time.sleep(4)
+    assert len(modes(world)) == tunnels and modes(world)[-1] == "foreground"
+    holder.kill()
+    holder.wait()
+    with sync_session.locked(world.config):  # a command is at work
+        time.sleep(4)
+        assert len(modes(world)) == tunnels
+    deadline = time.time() + 40
+    while modes(world)[-1] != "background" and time.time() < deadline:
+        time.sleep(0.2)
+    assert modes(world)[tunnels:] == ["background"]
+    world.wait("connected")
+    put(world.local, "a.py", "new")
+    assert world.sync().conflict_count == 0
+    assert (world.remote / "a.py").read_text() == "new"
+
+
+def test_a_transfer_is_not_cut_after_a_killed_cinna_dev(world, quick_check):
+    sync_session.start(world.config, world.root)
+    sync_session.flush(world.config)
+    tunnels = len(modes(world))
+    sync_state.clear_foreground(world.config.agent_id)
+    until = time.time() + 5
+    n = 0
+    while time.time() < until:
+        n += 1
+        put(world.local, "a.py", str(n))
+        time.sleep(0.2)
+    assert len(modes(world)) == tunnels
+
+
+def test_a_normal_quit_never_reconnects(world, quick_check, monkeypatch):
+    put(world.local, "a.py")
+    sync_session.start(world.config, world.root)
+    sync_session.flush(world.config)
+    tunnels = len(modes(world))
+    real = sync_session._finish_foreground
+
+    def slow(config):
+        time.sleep(4)
+        real(config)
+
+    monkeypatch.setattr(sync_session, "_finish_foreground", slow)
+    monkeypatch.setattr("cinna.sync_tui.run_tui", lambda *_a: 0)
+    sync_session.run_foreground(world.config, world.root)
+    assert len(modes(world)) == tunnels and not world.sessions()
+
+
+# ─── old copies and local edits ────────────────────────────────────────────
+
+
+def test_free_space_tells_an_old_copy_from_a_local_edit(world, monkeypatch):
+    from cinna import sync_files
+
+    def compare(_config, root, files):
+        ws = workspace_dir(root)
+        return {
+            f: "m" if not (r := world.remote / f.relative_to(ws)).is_file()
+            else "s" if r.read_bytes() == f.read_bytes() else "n"  # newer in the container
+            for f in files
+        }
+
+    monkeypatch.setattr(sync_files, "compare_with_container", compare)
+    sync_session._register(world.config, world.root)
+    for name in ("logs/old.log", "logs/edited.log", "logs/rotated.log"):
+        put(world.remote, name, "1")
+    sync_session._run_mutagen(
+        ["sync", "create", "--name", "cinna-agent123", "--sync-mode=two-way-safe",
+         *(f"--ignore={p}" for p in sync_scope.NEVER_SYNC), str(world.local),
+         f"cinna@cinna-agent-{world.config.agent_id}:/app/workspace"],
+        world.config,
+    )
+    sync_session.flush(world.config)
+    world.sync()  # logs/ leaves live sync
+    put(world.local, "logs/edited.log", "1 my note")
+    put(world.local, "logs/never-synced.log", "mine")
+    (world.remote / "logs/rotated.log").unlink()
+    for name in ("old", "edited", "never-synced"):
+        put(world.remote, f"logs/{name}.log", "1 and the agent kept writing")
+    result = sync_files.free_space(world.config, world.root)
+    assert result["freed_bytes"] == 1
+    assert {k["path"]: k["reason"] for k in result["kept"]} == {
+        "logs/edited.log": "may have been changed here",
+        "logs/never-synced.log": "may have been changed here",
+        "logs/rotated.log": "only here",
+    }
+    assert not (world.local / "logs/old.log").exists()
+
+
+@pytest.mark.parametrize("version", ["0.8.0", "0.8.1"])
+def test_a_paused_older_session_does_not_carry_a_cleanup_of_runtime_data(world, version):
+    put(world.remote, "app-data/db.sqlite")
+    put(world.remote, "scripts/a.py")
+    sync_session._register(world.config, world.root)
+    ignores = [] if version == "0.8.0" else [f"--ignore={p}" for p in sync_scope.NEVER_SYNC]
+    sync_session._run_mutagen(
+        ["sync", "create", "--name", "cinna-agent123", "--sync-mode=two-way-safe", "--ignore-vcs",
+         *ignores, str(world.local), f"cinna@cinna-agent-{world.config.agent_id}:/app/workspace"],
+        world.config,
+    )
+    sync_session.flush(world.config)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    shutil.rmtree(world.local / "app-data")
+    with pytest.raises(Exception, match="(?s)app-data.*Nothing was changed"):
+        world.sync()
+    assert (world.remote / "app-data/db.sqlite").exists()
+    put(world.local, "app-data/db.sqlite")  # put back
+    (world.local / "scripts/a.py").unlink()  # a deletion that still syncs
+    world.sync()
+    assert (world.remote / "app-data/db.sqlite").exists()
+    assert not (world.remote / "scripts/a.py").exists()
+
+
+def test_a_recreated_folder_under_an_unlabelled_session_without_dates(world, monkeypatch):
+    """As on Linux, which has no creation dates."""
+    monkeypatch.setattr(sync_session, "_newer_than_session", lambda _s: None)
+    for name in ("scripts/a.py", "scripts/b.py", "c.py"):
+        put(world.remote, name)
+    sync_session._register(world.config, world.root)
+    sync_session._run_mutagen(
+        ["sync", "create", "--name", "cinna-agent123", "--sync-mode=two-way-safe", "--ignore-vcs",
+         *(f"--ignore={p}" for p in sync_scope.NEVER_SYNC), str(world.local),
+         f"cinna@cinna-agent-{world.config.agent_id}:/app/workspace"],
+        world.config,
+    )
+    sync_session.flush(world.config)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    shutil.rmtree(world.local)
+    put(world.local, "new.py")
+    with pytest.raises(Exception, match="most of its files are missing"):
+        world.sync()
+    assert {"scripts/a.py", "scripts/b.py", "c.py"} <= set(tree(world.remote))
+
+
+def test_no_resume_when_the_daemon_does_not_list(world, monkeypatch):
+    put(world.remote, "credentials/c.json")
+    old_session(world)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    shutil.rmtree(world.local / "credentials")
+    monkeypatch.setattr(sync_session, "query_sessions", lambda _c: None)
+    with pytest.raises(Exception, match="did not answer"):
+        sync_session._resume(world.config)
+    assert sync_session.reconnect(world.config).state == "paused"
+    assert (world.remote / "credentials/c.json").exists()
+
+
+def test_doctor_ends_a_paused_old_session_that_cannot_be_replaced(world, monkeypatch):
+    from cinna import doctor
+    from cinna.config import save_config
+
+    save_config(world.config, world.root)
+    put(world.remote, "a.py")
+    old_session(world)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    monkeypatch.setattr(sync_session, "_settle", lambda *_a: (_ for _ in ()).throw(
+        sync_session.click.ClickException("flush failed")))
+    with pytest.raises(Exception, match="flush failed"):
+        world.sync()
+    assert sync_session.status(world.config).state == "paused"
+    [finding] = [f for f in doctor.diagnose() if f.session]
+    assert "ended" in finding.apply()
+    assert not world.sessions() and (world.remote / "a.py").exists()

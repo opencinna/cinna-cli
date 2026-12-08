@@ -15,8 +15,8 @@ logger = logging.getLogger("cinna.client")
 
 DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 DOWNLOAD_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
-# A file route may first wake the environment (120 s), then wait for its data.
-FILES_TIMEOUT = httpx.Timeout(630.0, connect=10.0)
+# A file route may first wake the environment (120 s), then wait 600 s for its data.
+FILES_TIMEOUT = httpx.Timeout(780.0, connect=10.0)
 # Exec streams can be long-running — disable read timeout so idle output doesn't abort.
 EXEC_STREAM_TIMEOUT = httpx.Timeout(None, connect=10.0)
 

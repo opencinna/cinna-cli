@@ -98,20 +98,6 @@ def test_migration_never_deletes_in_the_container(
     assert (local / "node_modules/m.js").exists()
 
 
-def test_paused_session_is_left_alone(remote, sample_config, workspace_root):
-    local = workspace_dir(workspace_root)
-    _write(local, "credentials/c.json")
-    name = session_name(sample_config.agent_id)
-    sync_session._run_mutagen(
-        ["sync", "create", "--name", name, str(local), str(remote)], sample_config
-    )
-    sync_session._run_mutagen(["sync", "pause", name], sample_config)
-    with pytest.raises(Exception, match="Nothing was changed"):
-        sync_session.start(sample_config, workspace_root)
-    assert sync_session.status(sample_config).state == "paused"
-    assert (local / "credentials/c.json").exists()
-
-
 @pytest.mark.parametrize("scoped", [True, False], ids=["with-list", "as-0.8.0"])
 def test_session_created_after_the_removal_deletes_nothing(
     scoped, remote, sample_config, workspace_root

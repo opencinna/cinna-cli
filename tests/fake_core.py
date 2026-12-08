@@ -57,9 +57,12 @@ class FakeCore:
         self.suspended = False
 
     def close_tunnels(self, code: int) -> None:
+        """4408 and 4409 only go to clients that announced ``pause``, as in core."""
+
         async def close():
             for ws in list(self._sockets):
-                await ws.close(code)
+                if code < 4000 or ws.request.headers.get("X-Cinna-Sync-Caps") == "pause":
+                    await ws.close(code)
 
         asyncio.run_coroutine_threadsafe(close(), self._loop).result(20)
 
@@ -87,6 +90,8 @@ class FakeCore:
 
     async def _tunnel(self, ws) -> None:
         self.headers.append({k.lower(): v for k, v in ws.request.headers.raw_items()})
+        if ws.request.headers.get("X-Cinna-Sync-Caps") != "pause":
+            self.suspended = False
         if self.suspended:
             await ws.close(4409, "suspended")
             return

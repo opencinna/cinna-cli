@@ -173,7 +173,7 @@ def check_path(raw) -> str:
     """A path for the ``sync`` section, without its trailing slash, or ValueError."""
     if not isinstance(raw, str) or not raw.strip("/ "):
         raise ValueError("not a path")
-    if raw.startswith("/") or raw.startswith("!"):
+    if raw.startswith(("/", "!")) or re.match(r"[A-Za-z]:", raw):
         raise ValueError("must be relative to the workspace")
     if "\\" in raw or any(c in raw for c in "*?[]{}") or any(ord(c) < 32 for c in raw):
         raise ValueError("globs and special characters are not allowed")
@@ -368,6 +368,41 @@ def load(workspace_root: Path) -> Scope:
     """The scope from local files only: the manifest and the last size check."""
     rules, warnings = parse_manifest_text(read_manifest(workspace_root))
     return Scope(rules, load_held(workspace_root), warnings)
+
+
+def _copies_file(workspace_root: Path) -> Path:
+    return config_dir(workspace_root) / "sync" / "synced-copies.json"
+
+
+def load_synced_copies(workspace_root: Path) -> dict[str, str]:
+    """``{path: SHA-1}`` of files that left live sync, as both sides had them then."""
+    try:
+        files = json.loads(_copies_file(workspace_root).read_text(encoding="utf-8"))["files"]
+        return {str(p): str(d) for p, d in files.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def add_synced_copies(workspace_root: Path, files) -> None:
+    """Add the ``(path, digest)`` pairs the current scope keeps out of live sync."""
+    scope = load(workspace_root)
+    new = {
+        path: digest.hex()
+        for path, digest in files
+        if len(digest) == 20 and scope.ignored(path, False) and not never_synced(path, False)
+    }
+    if not new:
+        return
+    known = {
+        p: d
+        for p, d in load_synced_copies(workspace_root).items()
+        if (workspace_dir(workspace_root) / p).is_file()
+    }
+    path = _copies_file(workspace_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"files": {**known, **new}}), encoding="utf-8")
+    tmp.replace(path)
 
 
 # ── size guard ─────────────────────────────────────────────────────────────

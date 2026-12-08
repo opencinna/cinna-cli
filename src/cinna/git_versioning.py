@@ -470,7 +470,7 @@ def refuse_while_old_session(
         raise click.ClickException(
             f"An old sync session ({names}) still syncs credentials/, so git changes "
             "there would reach the container. Nothing was changed. Run 'cinna sync "
-            "push' to replace it, or 'cinna doctor' if it is paused or stuck, then "
+            "push' to replace it, or 'cinna doctor' if it is stuck, then "
             "try again."
         )
 

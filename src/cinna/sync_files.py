@@ -134,7 +134,7 @@ def _extract(archive, target: Path) -> dict[str, int]:
             part = out.with_name(out.name + ".part")
             with zf.open(info) as src, open(part, "wb") as dst:
                 shutil.copyfileobj(src, dst)
-            stamp = datetime(*info.date_time).timestamp()
+            stamp = datetime(*info.date_time, tzinfo=timezone.utc).timestamp()
             os.utime(part, (stamp, stamp))
             part.replace(out)
             written[info.filename] = info.file_size
@@ -211,13 +211,20 @@ def edit_scope(config: CinnaConfig, root: Path, auto: list[str], on_request: lis
 def _new_manifest(config: CinnaConfig, root: Path) -> dict:
     """A minimal valid manifest. ``schema_version`` without ``id`` is the kit's
     form for a folder that has no identity of its own."""
-    with PlatformClient(config) as client:
-        listing = client.list_workspace(config.agent_id, "", exclude=sync_scope.never_excludes())
-    if any(e.get("path") == MANIFEST for e in listing.get("entries") or []):
+    # Through exec, not the file routes: an older server or environment has it too.
+    path = f"{REMOTE_ROOT}/{MANIFEST}"
+    text = _exec_output(
+        config,
+        ["sh", "-c", f"if [ -e {path} ] || [ -L {path} ]; then echo cinna-manifest:yes; "
+                     "else echo cinna-manifest:no; fi"],
+    )
+    if "cinna-manifest:yes" in text:
         raise click.ClickException(
             f"The container has a {MANIFEST} that is not here yet. Run 'cinna sync pull' first."
         )
-    from cinna.account import find_account_root, load_account_config, normalize_agent_dir_name
+    if "cinna-manifest:no" not in text:
+        raise click.ClickException(f"Could not check whether the container has a {MANIFEST}.")
+    from cinna.account import find_account_root, load_account_config
     from cinna.client import AccountClient
     from cinna.errors import AccountConfigNotFoundError
 
@@ -230,12 +237,21 @@ def _new_manifest(config: CinnaConfig, root: Path) -> dict:
         pass  # standalone workspace
     except click.ClickException as exc:
         logger.warning("agent description unavailable: %s", exc)
+    name = config.agent_name.strip()[:255] or "Agent"
     return {
         "schema_version": 1,
-        "name": config.agent_name,
-        "slug": normalize_agent_dir_name(config.agent_name),
-        "description": description or config.agent_name,
+        "name": name,
+        "slug": manifest_slug(name),
+        "description": (description or "").strip()[:2000] or name,
     }
+
+
+def manifest_slug(name: str) -> str:
+    """The folder-style name in the kit schema's form: ``^[a-z0-9][a-z0-9-]{1,62}$``."""
+    from cinna.bootstrap import normalize_agent_dir_name
+
+    slug = normalize_agent_dir_name(name)[:63].rstrip("-")
+    return slug if len(slug) > 1 else f"agent-{slug}"
 
 
 # ── what exists only outside live sync ─────────────────────────────────────
@@ -287,12 +303,12 @@ def unsynced_files(root: Path, scope: Scope) -> list[Path]:
     return [f for top in unsynced_tops(root, scope) for f in _files_below(root, top)]
 
 
-# Runs in the container. Answers one letter per file: "s" same content, "n" a newer
-# version there, "d" different, "m" missing.
+# Runs in the container. Answers one letter per file: "s" same content, "d"
+# different, "m" missing.
 _COMPARE_SCRIPT = f"""\
 import hashlib, json, os, sys
 out = ""
-for rel, size, mtime, digest in json.loads(sys.argv[1]):
+for rel, size, digest in json.loads(sys.argv[1]):
     path = os.path.join("{REMOTE_ROOT}", rel)
     try:
         st = os.lstat(path)
@@ -306,7 +322,7 @@ for rel, size, mtime, digest in json.loads(sys.argv[1]):
                 for block in iter(lambda: fh.read(1 << 20), b""):
                     h.update(block)
             same = h.hexdigest() == digest
-        out += "s" if same else "n" if st.st_mtime > mtime + 1 else "d"
+        out += "s" if same else "d"
     except OSError:
         out += "m"
 print("cinna-compare:" + out)
@@ -314,40 +330,45 @@ print("cinna-compare:" + out)
 _COMPARE_BYTES = 40_000  # the command is one argument, at most 128 KB on Linux
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
+def _hash(path: Path, algorithm: str = "sha256") -> str:
+    digest = hashlib.new(algorithm)
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
 
 
+def _exec_output(config: CinnaConfig, command: list[str]) -> str:
+    """Stdout of a command in the container; empty when it failed."""
+    text, code = "", None
+    with PlatformClient(config) as client:
+        for event in client.stream_exec(config.agent_id, shlex.join(command), timeout=1800):
+            if event.get("type") == "tool_result_delta":
+                if (event.get("metadata") or {}).get("stream", "stdout") == "stdout":
+                    text += event.get("content") or ""
+            elif event.get("type") == "done":
+                code = int(event.get("exit_code", 0))
+    return text if code == 0 else ""
+
+
 def compare_with_container(config: CinnaConfig, root: Path, files: list[Path]) -> dict[Path, str]:
-    """``{file: s | n | d | m}``, see ``_COMPARE_SCRIPT``. Raises when unknown."""
+    """``{file: s | d | m}``, see ``_COMPARE_SCRIPT``. Raises when unknown."""
     ws = workspace_dir(root)
     result: dict[Path, str] = {}
     batch: list[tuple[Path, list]] = []
     used = 0
 
     def send() -> None:
-        command = shlex.join(["python3", "-c", _COMPARE_SCRIPT, json.dumps([row for _f, row in batch])])
-        text, code = "", None
-        with PlatformClient(config) as client:
-            for event in client.stream_exec(config.agent_id, command, timeout=1800):
-                if event.get("type") == "tool_result_delta":
-                    if (event.get("metadata") or {}).get("stream", "stdout") == "stdout":
-                        text += event.get("content") or ""
-                elif event.get("type") == "done":
-                    code = int(event.get("exit_code", 0))
-        match = re.search(r"cinna-compare:([sndm]*)", text)
-        if code != 0 or not match or len(match[1]) != len(batch):
+        command = ["python3", "-c", _COMPARE_SCRIPT, json.dumps([row for _f, row in batch])]
+        match = re.search(r"cinna-compare:([sdm]*)", _exec_output(config, command))
+        if not match or len(match[1]) != len(batch):
             raise click.ClickException("Could not compare the files with the container's.")
         result.update(zip((f for f, _row in batch), match[1]))
         batch.clear()
 
     for path in files:
         st = path.stat()
-        row = [path.relative_to(ws).as_posix(), st.st_size, st.st_mtime, _sha256(path)]
+        row = [path.relative_to(ws).as_posix(), st.st_size, _hash(path)]
         size = len(json.dumps(row)) + 2
         if batch and used + size > _COMPARE_BYTES:
             send()
@@ -359,7 +380,25 @@ def compare_with_container(config: CinnaConfig, root: Path, files: list[Path]) -
     return result
 
 
-_WHY = {"m": "only here", "d": "changed here"}
+def _why_keep(root: Path, verdicts: dict[Path, str]) -> dict[Path, str]:
+    """``{file: reason}`` for the files outside live sync that may hold something the
+    container never had.
+
+    A file that differs is an old copy only if it still is what both sides had when
+    it left live sync (``synced-copies.json``). Dates prove nothing: the agent keeps
+    writing its logs, so the container's file is newer than a local edit too.
+    """
+    copies = sync_scope.load_synced_copies(root)
+    ws = workspace_dir(root)
+    kept = {}
+    for path, verdict in verdicts.items():
+        if verdict == "m":
+            kept[path] = "only here"
+        elif verdict != "s":
+            known = copies.get(path.relative_to(ws).as_posix())
+            if known is None or _hash(path, "sha1") != known:
+                kept[path] = "may have been changed here"
+    return kept
 
 
 def _sessions(config: CinnaConfig) -> list[dict]:
@@ -388,8 +427,8 @@ def _tracked(top: Path) -> bool:
 def free_space(config: CinnaConfig, root: Path) -> dict:
     """Remove ``fetched/`` and local copies of paths that do not sync live.
 
-    A copy goes only if the container has the same file or a newer one. Files
-    that exist or were changed only here are kept and listed.
+    A copy goes only if the container has the same file, or once had exactly this
+    one (``_why_keep``). The rest is kept and listed.
     """
     ws = workspace_dir(root)
     if not ws.is_dir():
@@ -429,9 +468,10 @@ def free_space(config: CinnaConfig, root: Path) -> dict:
                 candidates += _files_below(root, top)
         stats = _snapshot(candidates)
         verdicts = compare_with_container(config, root, candidates) if candidates else {}
-        for path, verdict in verdicts.items():
-            if verdict in _WHY:
-                kept.append({"path": path.relative_to(ws).as_posix(), "reason": _WHY[verdict]})
+        reasons = _why_keep(root, verdicts)
+        for path in verdicts:
+            if path in reasons:
+                kept.append({"path": path.relative_to(ws).as_posix(), "reason": reasons[path]})
                 continue
             if _snapshot([path]).get(path) != stats.get(path):
                 kept.append({"path": path.relative_to(ws).as_posix(), "reason": "changed meanwhile"})
@@ -529,7 +569,7 @@ def require_synced(config: CinnaConfig, root: Path, clone: Path) -> None:
         scope = sync_scope.load(root)
         outside = unsynced_files(root, scope)
         verdicts = compare_with_container(config, root, outside) if outside else {}
-        bad = [f for f, v in verdicts.items() if v in _WHY]
+        bad = list(_why_keep(root, verdicts))
         if not live:
             skip = set(outside)
             rest = [f for f in _files_below(root, ws) if f not in skip] if ws.is_dir() else []
