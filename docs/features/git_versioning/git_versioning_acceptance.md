@@ -264,10 +264,23 @@ linking, layout, the registry, or push/pull — that's where the subtle bugs liv
   hanging username prompt instead of a failure; an expired per-agent token not
   being re-minted through the account workspace.
 
+### 17. `credentials/` stays out even when the repo does not ignore it
+
+- **Goal:** no credential reaches the remote through `cinna git`.
+- **Setup:** a **test** repo whose `.gitignore` has no `credentials` line and which
+  already tracks a dummy `workspace/credentials/dummy.json`.
+- **Steps:** change the dummy, add `workspace/credentials/new.json`, edit a script,
+  `git add -A -f`, then `cinna git commit -m x --push`; commit again.
+- **Expected:** the remote commit holds only the script. The first commit names the
+  tracked dummy, the second does not.
+- **Watch for:** the dummy changed or deleted on the remote; `cinna git pull` refusing
+  because of "unstaged changes".
+
 ## Cross-cutting invariants (must hold across all scenarios)
 
 - **No secret ever staged/committed** — `.cinna/`, `credentials/`, `app-data/`,
-  logs, databases never appear in `git status`/`ls-files` as tracked.
+  logs, databases never appear in `git status`/`ls-files` as tracked (apart from
+  credential files a repo already tracked, see #17).
 - **No token on disk** — for a cinna remote, the token is in no file, URL,
   argv or log line.
 - **No silent clobber** — every rejected push is fail-loud with recovery guidance;

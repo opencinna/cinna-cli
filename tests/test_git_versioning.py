@@ -537,3 +537,149 @@ def test_link_refreshes_claude_md_pointer(git_env, tmp_path, sample_config):
     claude = (ws_root / "CLAUDE.md").read_text()
     assert "ENABLED for this agent" in claude
     assert (ws_root / "GIT_VERSIONING.md").exists()
+
+
+# ── credentials/ never goes through git ───────────────────────────────────
+
+
+def _out(args, cwd) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
+    ).stdout
+
+
+@pytest.fixture(params=["hr-bot", "bots/h [r]", None], ids=["subdir", "odd", "root"])
+def creds_repo(request, git_env, tmp_path, sample_config):
+    """A linked clone whose remote tracks credential files in both layouts and
+    whose .gitignore says nothing about them."""
+    subdir = request.param
+    seed = tmp_path / "seed"
+    base = seed / subdir if subdir else seed
+    for name in (
+        "workspace/credentials/edit.json",
+        "workspace/credentials/gone.json",
+        "credentials/edit.json",
+        "workspace/main.py",
+    ):
+        (base / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / name).write_text("committed")
+    _git(["init", "-b", "main"], seed)
+    _git(["add", "-A"], seed)
+    _git(["commit", "-m", "seed"], seed)
+    remote = tmp_path / "remote.git"
+    _git(["clone", "--bare", str(seed), str(remote)], tmp_path)
+    _git(["remote", "add", "origin", str(remote)], seed)
+
+    clone = tmp_path / "clone"
+    _git(["clone", str(remote), str(clone)], tmp_path)
+    if subdir:
+        _git(["sparse-checkout", "init", "--cone"], clone)
+        _git(["sparse-checkout", "set", "--skip-checks", subdir], clone)
+    ws_root = clone / subdir if subdir else clone
+    sample_config.git = GitLayout(
+        clone_path=str(clone), subdir=subdir, vcs_enabled=True, ref="main"
+    )
+    save_config(sample_config, ws_root)
+    gv._write_local_excludes(clone, ws_root, subdir)
+    return clone, ws_root, base
+
+
+def _touch_credentials(ws_root: Path) -> None:
+    (ws_root / "workspace/credentials/edit.json").write_text("live")
+    (ws_root / "workspace/credentials/gone.json").unlink()
+    (ws_root / "workspace/credentials/new.json").write_text("live")
+    (ws_root / "credentials/edit.json").write_text("live")
+    (ws_root / "credentials/new.json").write_text("live")
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("staged_by_hand", [True, False])
+def test_commit_leaves_credentials_alone(
+    ignored, staged_by_hand, creds_repo, sample_config, capsys
+):
+    clone, ws_root, _ = creds_repo
+    if not ignored:
+        (clone / ".git/info/exclude").write_text(".cinna/\n")
+    _touch_credentials(ws_root)
+    (ws_root / "workspace/main.py").write_text("v2")
+    (ws_root / "workspace/new [x].py").write_text("new")
+    if staged_by_hand:
+        _git(["add", "-A", "-f", "--", "."], ws_root)
+
+    assert "credentials" not in gv.status(sample_config, ws_root)
+    assert gv.commit(sample_config, ws_root, "work") is True
+    files = _out(["show", "--name-only", "-z", "--format=", "HEAD"], clone)
+    assert "main.py" in files and "new [x].py" in files
+    assert "credentials" not in files
+    # Still tracked, still the live content on disk.
+    assert _out(["ls-files"], clone).count("credentials/") == 3
+    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert not (ws_root / "workspace/credentials/gone.json").exists()
+
+    out = capsys.readouterr().out
+    assert "gone.json" in out and "will not commit" in " ".join(out.split())
+    assert gv.commit(sample_config, ws_root, "again") is False
+    assert "gone.json" not in capsys.readouterr().out
+
+
+def test_commit_refuses_a_merge_that_changes_credentials(creds_repo, sample_config):
+    clone, ws_root, _ = creds_repo
+    _git(["checkout", "-b", "side"], clone)
+    (ws_root / "workspace/credentials/edit.json").write_text("side")
+    _git(["commit", "-am", "side"], clone)
+    _git(["checkout", "main"], clone)
+    _git(["merge", "--no-ff", "--no-commit", "side"], clone)
+    with pytest.raises(Exception, match="plain git"):
+        gv.commit(sample_config, ws_root, "merge")
+
+
+def test_pull_is_not_blocked_by_credentials(creds_repo, tmp_path, sample_config):
+    clone, ws_root, base = creds_repo
+    _touch_credentials(ws_root)
+    (base / "workspace/main.py").write_text("upstream")
+    _git(["commit", "-am", "up"], tmp_path / "seed")
+    _git(["push", "origin", "main"], tmp_path / "seed")
+
+    gv.pull(sample_config, ws_root)
+    assert (ws_root / "workspace/main.py").read_text() == "upstream"
+    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert not (ws_root / "workspace/credentials/gone.json").exists()
+    flags = _out(["ls-files", "-v"], clone).splitlines()
+    assert not [line for line in flags if line[0].islower()]
+
+    (base / "workspace/credentials/edit.json").write_text("upstream")
+    _git(["commit", "-am", "up2"], tmp_path / "seed")
+    _git(["push", "origin", "main"], tmp_path / "seed")
+    with pytest.raises(Exception, match="pull"):
+        gv.pull(sample_config, ws_root)
+    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+
+
+def test_checkout_neither_restores_nor_deletes_credentials(creds_repo, sample_config):
+    clone, ws_root, _ = creds_repo
+    first = _out(["rev-parse", "HEAD"], clone).strip()
+    (ws_root / "workspace/main.py").write_text("v2")
+    gv.commit(sample_config, ws_root, "v2")
+    _touch_credentials(ws_root)
+
+    gv.checkout_version(sample_config, ws_root, first)
+    assert (ws_root / "workspace/main.py").read_text() == "committed"
+    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert (ws_root / "workspace/credentials/new.json").exists()
+    assert not (ws_root / "workspace/credentials/gone.json").exists()
+    assert (ws_root / "credentials/edit.json").read_text() == "live"
+
+
+def test_tracked_under(creds_repo, tmp_path):
+    _, ws_root, _ = creds_repo
+    assert len(gv.tracked_under(ws_root / "workspace/credentials")) >= 2
+    loose = tmp_path / "loose" / "credentials"
+    loose.mkdir(parents=True)
+    assert gv.tracked_under(loose) == []
+    (loose / "f").write_text("x")
+    _git(["init"], loose)
+    _git(["add", "f"], loose)
+    assert gv.tracked_under(loose) == ["f"]
+    (tmp_path / "broken" / "credentials").mkdir(parents=True)
+    (tmp_path / "broken" / ".git").write_text("gitdir: /nowhere")
+    assert gv.tracked_under(tmp_path / "broken" / "credentials") is None

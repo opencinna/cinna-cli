@@ -105,7 +105,9 @@ common debug case — flow live; manifest-level config does not.
   CLI-generated guides (`CLAUDE.md`, `BUILDING_AGENT.md`, this file, …). The
   committed `.gitignore` plus a local `.git/info/exclude` keep these out — **honor
   them; never `git add -f` a path they exclude.** Before committing, sanity-check
-  with `cinna git status` that nothing under `.cinna/` or `credentials/` is staged.
+  with `cinna git status` that nothing under `.cinna/` is staged. `cinna git commit`
+  leaves `credentials/` out whatever `.gitignore` says, tracked files included;
+  plain `git commit` does not.
 
 ## Enabling git versioning on a not-yet-versioned agent
 

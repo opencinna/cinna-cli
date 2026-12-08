@@ -95,6 +95,20 @@ workspace, or an account-root child).
 - `src/cinna/git_versioning.py:unlink()` — clears `config.git.vcs_enabled` and the
   registry git block; leaves `.git`.
 
+### `credentials/` guard (`src/cinna/git_versioning.py`)
+
+- `_credentials_paths()` — the two protected paths for a subdir; `_only_credentials()`
+  and `_but_credentials()` turn them into literal, case-insensitive pathspecs.
+- `_stage_all_but_credentials()` — `git add -u`, then the untracked files by name, then
+  `git reset HEAD` on whatever was staged there by hand. Two adds, because a single
+  `git add` with an exclude exits 1 when the excluded folder is also ignored.
+- `_warn_tracked_credentials()` — once per set of files, remembered in
+  `cinna-credentials-warned` in the git dir.
+- `pull()` — marks changed tracked credential files assume-unchanged for the rebase.
+  The marks stay if the rebase stops on a conflict, so it can continue.
+- `tracked_under()` — for the sync migration and `cinna doctor`: neither removes a
+  local `credentials/` that git tracks. None means git could not tell.
+
 ## Layout helpers (`src/cinna/config.py`)
 
 - `compute_agent_layout(parent, slug, subdir)` → `(clone_root, workspace_root,
@@ -143,6 +157,11 @@ clears it (`cinna git unlink`). `workspace_path` stays the **agent dir** so
 
 ## Edge cases & guardrails (preserve these)
 
+- **`.gitignore` and `info/exclude` are not the guard** — neither covers tracked files
+  and a repo can override the second. The pathspecs are.
+  (`tests/test_git_versioning.py:test_commit_leaves_credentials_alone`,
+  `test_pull_is_not_blocked_by_credentials`,
+  `test_checkout_neither_restores_nor_deletes_credentials`)
 - `reset --mixed`, **never `--hard`** — `--hard` would discard the live in-flight
   files. (`link()`)
 - `_restore_deleted_tracked()` must run over the **whole cone**, not just the

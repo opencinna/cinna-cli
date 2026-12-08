@@ -41,6 +41,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import click
+from rich.markup import escape
 
 from cinna import console
 from cinna.client import PlatformClient
@@ -181,6 +182,7 @@ def run_git(
     capture: bool = True,
     auth: RemoteAuth | None = None,
     extra_env: dict | None = None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Run ``git <args>`` in ``cwd`` with the developer's own environment.
 
@@ -205,6 +207,7 @@ def run_git(
         capture_output=capture,
         text=True,
         check=check,
+        **({"input": stdin} if stdin is not None else {}),
     )
 
 
@@ -278,6 +281,127 @@ def is_linked(clone: Path) -> bool:
 def _prefix(subdir: str | None) -> str:
     """Path prefix for the agent within the clone (``"sub/"`` or ``""``)."""
     return f"{subdir}/" if subdir else ""
+
+
+# ── credentials/ never goes through git ───────────────────────────────────
+
+
+def _credentials_paths(subdir: str | None) -> list[str]:
+    """The agent's ``credentials`` in both tree layouts (v2: under ``workspace/``;
+    v3: at the agent root), relative to the clone."""
+    prefix = _prefix(subdir)
+    return [f"{prefix}workspace/credentials", f"{prefix}credentials"]
+
+
+def _only_credentials(subdir: str | None) -> list[str]:
+    # icase: on a case-insensitive disk ``Credentials/`` is the same folder.
+    return [f":(icase,literal){p}" for p in _credentials_paths(subdir)]
+
+
+def _but_credentials(subdir: str | None) -> list[str]:
+    return [
+        f":(literal){subdir}" if subdir else ".",
+        *(f":(exclude,icase,literal){p}" for p in _credentials_paths(subdir)),
+    ]
+
+
+def _names(result: subprocess.CompletedProcess, what: str) -> list[str]:
+    """Paths from a ``-z`` listing; raises when git could not list them."""
+    if result.returncode != 0:
+        raise click.ClickException(f"{what} failed:\n{(result.stderr or '').strip()}")
+    return [p for p in (result.stdout or "").split("\0") if p]
+
+
+def _git_path(clone: Path, name: str) -> Path:
+    """Where git keeps ``name`` for this clone (``.git`` may be a file)."""
+    out = run_git(["rev-parse", "--git-path", name], clone).stdout or ""
+    return clone / (out.strip() or f".git/{name}")
+
+
+def _stage_all_but_credentials(clone: Path, subdir: str | None) -> None:
+    """``git add`` for the agent, leaving ``credentials/`` at its committed state.
+
+    Two steps, because one ``git add`` with an exclude exits 1 when the excluded
+    folder is also git-ignored.
+    """
+    paths = _but_credentials(subdir)
+    _git_or_raise(["add", "-u", "--", *paths], clone, "git add")
+    new = _names(
+        run_git(
+            ["ls-files", "--others", "--exclude-standard", "-z", "--", *paths], clone
+        ),
+        "git ls-files",
+    )
+    if new:
+        added = run_git(
+            ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            clone,
+            stdin="\0".join(new),
+        )
+        if added.returncode != 0:
+            raise click.ClickException(f"git add failed:\n{(added.stderr or '').strip()}")
+
+    # Whatever a plain `git add` / `git rm` staged before this command.
+    only = _only_credentials(subdir)
+    staged = _names(
+        run_git(["diff", "--cached", "--name-only", "--no-renames", "-z", "--", *only], clone),
+        "git diff",
+    )
+    if not staged:
+        return
+    if _git_path(clone, "MERGE_HEAD").exists():
+        # Unstaging here would undo the other side's change in the merge commit.
+        raise click.ClickException(
+            "This merge changes files in credentials/, which cinna never commits: "
+            f"{', '.join(staged)}\nFinish the merge with plain git."
+        )
+    _git_or_raise(["reset", "-q", "HEAD", "--", *only], clone, "git reset")
+
+
+def _warn_tracked_credentials(clone: Path, subdir: str | None) -> None:
+    """Name the tracked files under ``credentials/``, once per set of files."""
+    tracked = _names(
+        run_git(["ls-files", "-z", "--", *_only_credentials(subdir)], clone),
+        "git ls-files",
+    )
+    seen = _git_path(clone, "cinna-credentials-warned")
+    names = "\n".join(tracked)
+    if not tracked or (seen.is_file() and seen.read_text() == names):
+        return
+    console.warn(
+        "This repository tracks files in credentials/. cinna leaves them as "
+        "committed and will not commit changes to them: "
+        + ", ".join(escape(t) for t in tracked)
+    )
+    seen.write_text(names)
+
+
+def tracked_under(folder: Path) -> list[str] | None:
+    """Git-tracked files in ``folder``; None when git could not tell.
+
+    Asks from the folder and from its parent, so a repository (or submodule)
+    starting at the folder itself counts too.
+    """
+    if not any((d / ".git").exists() for d in [folder, *folder.resolve().parents]):
+        return []
+    tracked: list[str] = []
+    for cwd, spec in (
+        (folder, "."),
+        (folder.parent, f":(icase,literal){folder.name}"),
+    ):
+        try:
+            result = run_git(["ls-files", "-z", "--", spec], cwd)
+        except (OSError, UnicodeError):
+            return None
+        if result.returncode != 0:
+            # Only the folder's own .git exists, so the parent is in no repository.
+            if cwd != folder and not any(
+                (d / ".git").exists() for d in folder.resolve().parents
+            ):
+                continue
+            return None
+        tracked += [p for p in result.stdout.split("\0") if p]
+    return sorted(set(tracked))
 
 
 # ── Linking ───────────────────────────────────────────────────────────────
@@ -503,6 +627,7 @@ _LOCAL_EXCLUDES = (
     "cinna.log",
     "mutagen.yml",
     "*.conflict.*",  # Mutagen conflict copies (doc §7)
+    "**/workspace/credentials",  # v3's agent-root credentials: see the writer
 )
 
 _EXCLUDE_MARKER = "# cinna: local-only artifacts (never commit)"
@@ -546,7 +671,8 @@ def _write_local_excludes(
     …) so a new guide the CLI adds later is excluded without editing this list.
     Rewrites cinna's managed block on every call so upgrades take effect.
     """
-    patterns = list(_LOCAL_EXCLUDES)
+    agent_root = re.sub(r"([\\*?\[\] ])", r"\\\1", _prefix(subdir))
+    patterns = [*_LOCAL_EXCLUDES, f"/{agent_root}credentials"]
     if workspace_root is not None:
         try:
             from cinna.context import list_synced_prompt_refs
@@ -592,11 +718,10 @@ def _require_linked(config: CinnaConfig, workspace_root: Path) -> tuple[Path, st
 
 
 def status(config: CinnaConfig, workspace_root: Path) -> str:
-    """Return ``git status`` (short) scoped to the agent's subdir."""
+    """``git status`` (short) of what ``commit`` would take: the agent's subdir
+    without ``credentials/``."""
     clone, subdir, _ = _require_linked(config, workspace_root)
-    args = ["status", "--short", "--branch"]
-    if subdir:
-        args += ["--", subdir]
+    args = ["status", "--short", "--branch", "--", *_but_credentials(subdir)]
     result = run_git(args, clone)
     return (result.stdout or "").rstrip()
 
@@ -604,12 +729,12 @@ def status(config: CinnaConfig, workspace_root: Path) -> str:
 def commit(config: CinnaConfig, workspace_root: Path, message: str) -> bool:
     """Stage the agent's subdir and commit. Returns False when nothing changed.
 
-    Honors the committed ``.gitignore`` — never force-adds credentials / runtime
-    state.
+    Honors the committed ``.gitignore``. ``credentials/`` is left out whatever
+    that file says: no addition, change or deletion, tracked or not.
     """
     clone, subdir, _ = _require_linked(config, workspace_root)
-    add_args = ["add", "--", subdir] if subdir else ["add", "-A"]
-    _git_or_raise(add_args, clone, "git add")
+    _stage_all_but_credentials(clone, subdir)
+    _warn_tracked_credentials(clone, subdir)
 
     diff = run_git(["diff", "--cached", "--quiet"], clone)
     if diff.returncode == 0:
@@ -652,10 +777,31 @@ def push(config: CinnaConfig, workspace_root: Path) -> None:
 
 
 def pull(config: CinnaConfig, workspace_root: Path) -> None:
-    """Rebase-pull the remote into the local working tree."""
-    clone, _, ref = _require_linked(config, workspace_root)
+    """Rebase-pull the remote into the local working tree.
+
+    Changes to tracked ``credentials/`` files can never be committed here, so
+    they must not count as "unstaged changes", which a rebase refuses. They are
+    marked assume-unchanged for the pull. Git still refuses to overwrite one that
+    the remote changed too.
+    """
+    clone, subdir, ref = _require_linked(config, workspace_root)
     auth = _layout_auth(config, workspace_root)
-    result = run_git(["pull", "--rebase", "origin", ref], clone, auth=auth)
+    changed = _names(
+        run_git(["diff", "--name-only", "-z", "--", *_only_credentials(subdir)], clone),
+        "git diff",
+    )
+
+    def mark(flag: str) -> None:
+        if changed:
+            run_git(["update-index", "-z", flag, "--stdin"], clone, stdin="\0".join(changed) + "\0")
+
+    mark("--assume-unchanged")
+    try:
+        result = run_git(["pull", "--rebase", "origin", ref], clone, auth=auth)
+    finally:
+        # A rebase that stopped on a conflict needs the marks to continue.
+        if not any(_git_path(clone, d).exists() for d in ("rebase-merge", "rebase-apply")):
+            mark("--no-assume-unchanged")
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         hint = auth_failure_hint(detail) if auth else ""
@@ -684,6 +830,8 @@ def checkout_version(
     manifest (it lives outside ``workspace/``), so a manifest reload still needs
     the backend (UI "Pull" or the GitOps webhook).
 
+    ``credentials/`` is neither restored nor changed.
+
     Returns the list of restored top-level paths.
     """
     clone, subdir, _ = _require_linked(config, workspace_root)
@@ -694,7 +842,8 @@ def checkout_version(
 
     restored: list[str] = []
     for target in targets:
-        result = run_git(["checkout", ref_or_commit, "--", target], clone)
+        paths = [target, *_but_credentials(subdir)[1:]]
+        result = run_git(["checkout", ref_or_commit, "--", *paths], clone)
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
             # A missing manifest at that ref is non-fatal.

@@ -75,7 +75,7 @@ conventions regardless of whether git is on.
 
 ### Everyday versioning
 - `cinna git commit -m "…" [--push]` — stage this agent's subdir and commit
-  (honors the committed `.gitignore`).
+  (honors the committed `.gitignore`, and never takes `credentials/`).
 - `cinna git push` — push the agent's branch (fast-forward only).
 - `cinna git pull` — rebase the remote in; Mutagen then mirrors the update into
   the running container.
@@ -146,6 +146,18 @@ conventions regardless of whether git is on.
 - **File modes aren't tracked.** The tarball and Mutagen don't preserve the
   executable bit and the container is the runtime, so the clone sets
   `core.fileMode false` — x-bit-only diffs never show up as spurious changes.
+
+- **`credentials/` never goes through `cinna git`.** Both `workspace/credentials/`
+  and, in v3 trees, `credentials/` at the agent root, whatever the repo's
+  `.gitignore` says.
+  - `commit` stages no addition, change or deletion there, and unstages what a plain
+    `git add` put there. If the repo already tracks such files, it names them once
+    and leaves them as committed: no untracking, no history rewrite. A merge that
+    changes them is refused with a pointer to plain git.
+  - `status` leaves them out, so it shows what `commit` would take.
+  - `checkout` neither restores nor changes them.
+  - `pull` is not blocked by local changes to tracked ones. If the remote changed the
+    same file, git refuses instead of overwriting it.
 
 ## Multi-agent / multi-clone behavior
 
