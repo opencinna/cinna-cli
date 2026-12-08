@@ -543,6 +543,65 @@ def _local_dir(session: dict) -> Path:
     return Path((session.get("alpha") or {}).get("path") or "")
 
 
+def query_sessions(config: CinnaConfig) -> list[dict] | None:
+    """Every session in the daemon; None when it did not give a usable answer.
+
+    ``_list_sessions`` reads a failure as "no sessions", which is no basis for
+    deleting anything.
+    """
+    try:
+        result = _run_mutagen(["sync", "list", "--template", "{{json .}}"], config)
+        sessions = json.loads(result.stdout or "")
+    except (OSError, ValueError, TypeError):
+        return None
+    if result.returncode != 0:
+        return None
+    if sessions is None:
+        return []
+    if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
+        return None
+    return sessions
+
+
+def sessions_carrying_credentials(
+    config: CinnaConfig, folder: Path, sessions: list[dict]
+) -> list[dict]:
+    """Sessions through which deleting ``folder`` could reach a container.
+
+    ``folder`` is ``<root>/workspace/credentials``. Counted whatever their state,
+    since a paused or halted session applies the deletion once resumed: this
+    agent's sessions without ``/credentials/`` in their ignores, and any session
+    with a local root at, above or inside the folder, except one rooted at
+    ``workspace/`` that has it (the pattern is anchored to the session's root).
+    """
+
+    def norm(path: Path) -> Path:
+        # Case-folded: on a Mac two spellings are one folder.
+        return Path(str(path.resolve()).casefold())
+
+    target = norm(folder)
+    host = f"cinna-agent-{config.agent_id}"
+    found = []
+    for s in sessions:
+        ends = [s.get("alpha") or {}, s.get("beta") or {}]
+        patterns = (s.get("ignore") or {}).get("paths") or []
+        ignored = NEVER_SYNC[0] in patterns and not any(
+            p.startswith("!") for p in patterns
+        )
+        ours = s.get("name") == session_name(config.agent_id) or any(
+            e.get("host") == host for e in ends
+        )
+        roots = [
+            norm(Path(e["path"]))
+            for e in ends
+            if e.get("path") and e.get("protocol", "local") == "local"
+        ]
+        near = [r for r in roots if r == target or r in target.parents or target in r.parents]
+        if (ours and not ignored) or any(not ignored or r != target.parent for r in near):
+            found.append(s)
+    return found
+
+
 def _cleanup_marker(workspace_root: Path) -> Path:
     """Proof, kept on disk, that the local ``credentials/`` was fully synced.
 
@@ -552,7 +611,7 @@ def _cleanup_marker(workspace_root: Path) -> Path:
     return session_log_dir(workspace_root) / "credentials-cleanup.json"
 
 
-def _credentials_fingerprint(workspace_root: Path) -> str | None:
+def credentials_fingerprint(workspace_root: Path) -> str | None:
     """Names, sizes and mtimes under ``workspace/credentials/`` (never contents).
 
     None when there is no such real directory. The name must match exactly and a
@@ -650,12 +709,12 @@ def migrate_session(config: CinnaConfig) -> None:
     console.status("Replacing the sync session: credentials/ and caches stop syncing...")
     for _ in range(3):
         # A folder that is the same before and after the flush was synced whole.
-        before = _credentials_fingerprint(workspace_root)
+        before = credentials_fingerprint(workspace_root)
         try:
             flush(config, workspace_root=workspace_root, strict=True)
         except click.ClickException as exc:
             raise _not_settled(config, exc.format_message()) from exc
-        fingerprint = _credentials_fingerprint(workspace_root)
+        fingerprint = credentials_fingerprint(workspace_root)
         if fingerprint == before:
             break
     settled = _named_sessions(config)
@@ -696,29 +755,36 @@ def migrate_session(config: CinnaConfig) -> None:
 def finish_credentials_cleanup(config: CinnaConfig, workspace_root: Path) -> None:
     """Remove the local ``credentials/`` a migration proved synced.
 
-    Needs the marker, a live session on this folder, the ignore list on every
-    session of this agent or folder, and a folder unchanged since the flush. No
-    marker means no proof, so nothing happens.
+    Needs the marker, a session on this folder, no session that could carry the
+    deletion, a folder unchanged since the flush, and no git-tracked file in it.
+    No marker means no proof, so nothing happens.
     """
     marker = _cleanup_marker(workspace_root)
     if not marker.is_file():
         return
     local = workspace_dir(workspace_root)
     folder = local / "credentials"
-    here = [s for s in _list_sessions(config) if _same_dir(_local_dir(s), local)]
-    if not here or not all(has_never_sync(s) for s in [*here, *_named_sessions(config)]):
+    sessions = query_sessions(config) or []
+    here = [s for s in sessions if _same_dir(_local_dir(s), local)]
+    if not here or sessions_carrying_credentials(config, folder, sessions):
         logger.warning("credentials cleanup postponed: no session with the ignore list")
         return
     try:
         expected = json.loads(marker.read_text()).get("fingerprint")
     except (ValueError, AttributeError):
         expected = None
-    current = _credentials_fingerprint(workspace_root)
+    current = credentials_fingerprint(workspace_root)
     marker.unlink(missing_ok=True)
     if current is None:
         return
     if current != expected:
         console.warn(f"Keeping {folder}: it changed after its last sync.")
+        return
+    from cinna.git_versioning import tracked_under
+
+    if tracked_under(folder) != []:
+        # The removal could be committed and reach the agent through git.
+        console.warn(f"Keeping {folder}: git tracks files in it. It no longer syncs.")
         return
     try:
         shutil.rmtree(folder)
@@ -740,18 +806,12 @@ def clone_can_skip_never_synced(config: CinnaConfig, workspace_root: Path) -> bo
     daemon cannot be asked, the answer is no and the clone extracts everything.
     """
     local = workspace_dir(workspace_root)
-    try:
-        result = _run_mutagen(["sync", "list", "--template", "{{json .}}"], config)
-        sessions = json.loads((result.stdout or "").strip() or "[]") or []
-        stale = [
-            s
-            for s in sessions
-            if _same_dir(_local_dir(s), local) and not has_never_sync(s)
-        ]
-    except (OSError, ValueError, TypeError, AttributeError):
+    sessions = query_sessions(config)
+    if sessions is None:
         return False
-    if result.returncode != 0:
-        return False
+    stale = [
+        s for s in sessions if _same_dir(_local_dir(s), local) and not has_never_sync(s)
+    ]
     if not stale:
         return True
     if local.is_dir() and any(local.iterdir()):

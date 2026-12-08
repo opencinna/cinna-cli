@@ -68,6 +68,10 @@ classified:
   standalone workspace (no parent account). Only a pasted setup token can refresh
   it, so doctor reports it and never changes it.
 
+- **Leftover local `credentials/` copy** — a registered cloud workspace still has
+  `workspace/credentials/` from when it synced. Doctor lists each folder with its file
+  names (never contents) and can remove it; see the guardrail below.
+
 Alongside the broken findings, doctor also surfaces every **healthy, still-running
 `cinna-*` session** as the "active" inventory — tagged with the agent name and
 on-disk folder it serves — so the user always sees the daemon's full picture.
@@ -93,11 +97,12 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
    the first two steps.
 3. Standalone expired tokens are printed at the end as "manual action needed" with
    the exact `cinna set-token <token>` to run per agent.
-4. A summary reports how many fixes were applied and how many sessions terminated.
+4. Leftover `credentials/` copies get the last prompt, which defaults to **No**.
+5. A summary reports how many fixes were applied and how many sessions terminated.
 
 ### Non-interactive
-1. `cinna doctor --yes` (or `-y`) accepts every prompt automatically — same three
-   steps, no questions. Useful in scripts or after a known-good diagnosis.
+1. `cinna doctor --yes` (or `-y`) accepts every prompt automatically, except the
+   one for leftover `credentials/` copies, which stay. Useful in scripts or after a known-good diagnosis.
 
 ### Healthy machine
 1. With nothing wrong and no leftover sessions, `cinna doctor` prints "Everything
@@ -117,6 +122,16 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
   its last flush, or the prompt is declined, doctor does not terminate it in the
   active-session step either. One that is already broken (halted, unreachable) is
   terminated like any other; its local `credentials/` then stays.
+- **Removing a local `credentials/` copy must never reach a container.** A folder is
+  offered only when the Mutagen daemon answered and no session could carry the
+  deletion: none of this agent's, and none rooted at, above or inside the folder,
+  unless it ignores `credentials/`. Paused, halted and disconnected sessions count.
+  With no session at all it is safe: a later one has no history, so it does not read
+  the missing folder as a deletion.
+  - The folder is moved out of `workspace/`, the sessions are checked again, and only
+    then is it deleted. If such a session appeared, it is put back.
+  - A folder with git-tracked files is reported, not offered.
+  - Never a Local Agent Kit folder, never through a symlink.
 - **Terminate before re-mint.** Session teardown runs before token re-mint so a
   healed agent ends with a fresh token and no dangling session, ready for the next
   `cinna dev`.

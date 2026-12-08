@@ -73,14 +73,14 @@ child via `--agent`).
   lost its remote: `heal_session()`, then one more flush. `strict=True` raises on
   every non-zero exit.
 - `migrate_session(config)` — refuse a paused or halted session; strict flush (up to
-  three, until `_credentials_fingerprint()` is the same before and after); re-read the
+  three, until `credentials_fingerprint()` is the same before and after); re-read the
   session (same identifier, both ends connected, no `lastError`); write the cleanup
   marker unless `_unsynced_credentials()` names something; terminate by identifier;
   `_create_session`; `finish_credentials_cleanup()`. Uses the session's own
   `alpha.path`, not the caller's folder.
 - `finish_credentials_cleanup(config, workspace_root)` — the only place that deletes
-  the local `credentials/`. Needs the marker, a session on this folder, `NEVER_SYNC` on
-  every session of this agent or folder, and an unchanged fingerprint. Also called by
+  the local `credentials/` during a migration. Needs the marker, a session on this folder, nothing from
+  `sessions_carrying_credentials()`, an unchanged fingerprint, and no git-tracked file. Also called by
   `start` / `ensure_session`, which is how an interrupted migration finishes.
 - `clone_can_skip_never_synced(config, workspace_root)` — asked by
   `src/cinna/bootstrap.py:provision_workspace()` before the clone. See the guardrail

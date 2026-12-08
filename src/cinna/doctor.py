@@ -37,6 +37,10 @@ replaced between 1 and 2):
      them just frees the shared Mutagen daemon.
   3. **refresh tokens** — re-mint expired CLI tokens via the parent account.
 
+Last, with its own confirmation that defaults to No and that ``--yes`` does not
+answer: removing leftover local ``credentials/`` copies
+(``leftover_credentials.py``).
+
 The live ``cinna-*`` session inventory — each tagged with the agent and folder
 it serves — is shown up front on every run.
 """
@@ -50,6 +54,7 @@ from typing import Callable
 import click
 
 from cinna import console
+from cinna import leftover_credentials
 from cinna import sync_session
 from cinna.config import (
     CONFIG_DIR,
@@ -574,6 +579,59 @@ def _apply_step(
     return applied
 
 
+def _print_leftover_credentials(found: leftover_credentials.Leftovers) -> None:
+    """Folders with their file names, never contents: one may exist only here."""
+    from rich.markup import escape
+
+    out = console.console
+    if found.removable:
+        out.print(
+            f"[bold]Leftover local credentials/ copies ({len(found.removable)})[/bold]"
+        )
+        out.print(
+            "They no longer sync. Removing them changes nothing in the cloud: each "
+            "container keeps its own credentials/. A file you added yourself may "
+            "exist only here."
+        )
+        for item in found.removable:
+            out.print(f"  [bold]{escape(item.label)}[/bold]  {escape(str(item.folder))}", soft_wrap=True)
+            for name in item.files or ["(empty)"]:
+                out.print(f"    {escape(name)}", soft_wrap=True, highlight=False)
+    if found.kept:
+        out.print(f"[bold]Local credentials/ copies doctor leaves alone ({len(found.kept)})[/bold]")
+        for folder, reason in found.kept:
+            out.print(f"  {escape(str(folder))}", soft_wrap=True)
+            out.print(f"    {escape(reason)}", soft_wrap=True, highlight=False)
+
+
+def _remove_leftover_credentials(
+    items: list[leftover_credentials.Leftover], yes: bool
+) -> None:
+    """Own confirmation, default No. ``--yes`` does not answer it."""
+    if not items:
+        return
+    if yes:
+        console.warn(
+            "Local credentials/ copies kept: --yes does not cover them. "
+            "Run 'cinna doctor' to remove them."
+        )
+        return
+    if not console.confirm(
+        f"Permanently delete {len(items)} local credentials/ folder(s) listed above?",
+        default=False,
+    ):
+        console.warn("Local credentials/ copies kept.")
+        return
+    for item in items:
+        try:
+            leftover_credentials.remove(item)
+            console.status(
+                f"{item.label}: local credentials/ removed; the container keeps its own"
+            )
+        except Exception as exc:
+            console.error(f"{item.label}: {exc}")
+
+
 def run_doctor(dry_run: bool, yes: bool) -> None:
     """Scan, report, and (unless ``dry_run``) repair stale sync state.
 
@@ -598,6 +656,7 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     findings.extend(_cli_version_findings(entries))
     cfg = _daemon_config(entries)
     live = _collect_cinna_sessions(entries, cfg)
+    leftovers = leftover_credentials.find(entries)
 
     stalled = [f for f in findings if f.category in _STALLED_CATEGORIES]
     unscoped = [f for f in findings if f.category == "unscoped_session"]
@@ -608,11 +667,11 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     problem_sessions = {f.session for f in findings if f.session}
     active = [s for s in live if s.name not in problem_sessions]
 
-    if not findings and not active:
+    if not findings and not active and not leftovers.removable and not leftovers.kept:
         console.status("Everything looks healthy — no stale sync state found.")
         return
 
-    if not findings:
+    if not findings and active:
         console.status("No problems found — only leftover sessions to tidy up.")
 
     # ── report (shown on every run, including --dry-run) ──────────────────────
@@ -644,6 +703,9 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
             "What to do",
             dim_fix=True,
         )
+    if leftovers.removable or leftovers.kept:
+        _gap()
+        _print_leftover_credentials(leftovers)
     console.console.print()
 
     if dry_run:
@@ -702,6 +764,9 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
             console.console.print(
                 f"  • {f.label} — run [bold]cinna set-token <token>[/bold]"
             )
+
+    # Last, and never part of --yes.
+    _remove_leftover_credentials(leftovers.removable, yes)
 
     console.console.print()
     if findings:

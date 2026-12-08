@@ -246,6 +246,18 @@ that's where the subtle fan-out bugs live.
 - **Watch for:** the session terminated without a replacement; files missing in the
   container.
 
+### 14. A leftover local `credentials/` copy is removed, the container's is not
+
+- **Goal:** the removal never reaches the agent.
+- **Setup:** a **test** agent with a local `workspace/credentials/` and no session
+  (`cinna doctor`, accept the active-session step).
+- **Steps:** `cinna exec ls credentials`; `cinna doctor --yes`; `cinna doctor`, answer
+  `y` to the last prompt; `cinna sync push`; `cinna exec ls credentials`.
+- **Expected:** `--yes` keeps the folder and says so; the prompt defaults to No; file
+  names are listed, never contents; both container listings are the same.
+- **Watch for:** an offer while a paused or unscoped session exists; a git-tracked
+  folder being offered.
+
 ## Cross-cutting invariants (must hold across all scenarios)
 
 - **`cinna-*` only** — no table ever lists, and no fix ever terminates, a session

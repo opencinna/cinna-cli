@@ -8,6 +8,9 @@ lives in `src/cinna/`, tests in `tests/`.
 - `src/cinna/doctor.py` — the feature core: `diagnose()` (registry ↔ daemon
   reconciliation), the `Finding`/`SessionInfo` dataclasses, the per-finding fix
   factories, and `run_doctor()` (report + three-step repair).
+- `src/cinna/leftover_credentials.py` — `find()` and `remove()` for leftover local
+  `credentials/` copies. Tests: `tests/test_leftover_credentials.py`, and
+  `tests/test_sync_session_real_mutagen.py:test_session_created_after_the_removal_deletes_nothing`.
 - `src/cinna/main.py` — the `cinna doctor` command (`doctor()`), and the shared
   token probe `_probe_token_statuses()` that diagnose imports.
 - `src/cinna/sync_session.py` — `list_all_sessions()`, `terminate_named()`,
@@ -25,7 +28,8 @@ lives in `src/cinna/`, tests in `tests/`.
 
 - `cinna doctor` → `src/cinna/main.py:doctor()` → `src/cinna/doctor.py:run_doctor()`
 - `--dry-run` — report only, make no changes (`run_doctor(dry_run=True, …)`).
-- `--yes` / `-y` — accept every step prompt without asking.
+- `--yes` / `-y` — accept every step prompt without asking, except the one for
+  leftover `credentials/` copies.
 
 ## Key functions & flow
 
@@ -91,6 +95,8 @@ sessions" prompt.
    re-mints. `manual` findings (`apply is None`) are then printed as guidance,
    never applied.
 
+Last, `_remove_leftover_credentials()`: default No, and `--yes` skips it.
+
 The order is deliberate: tear down sessions before re-minting tokens so a healed
 agent ends with a fresh token and no dangling session.
 
@@ -142,6 +148,12 @@ agent ends with a fresh token and no dangling session.
 - **A refused migration is not a terminate** — the finding owns its session, so step 2
   skips it. (`tests/test_doctor.py:test_unscoped_session_is_migrated_not_terminated`,
   `test_halted_unscoped_session_is_left_to_the_terminate_steps`)
+- **Leftover `credentials/` removal** — `sync_session.query_sessions()` returns None
+  when the daemon gave no usable answer, unlike `_list_sessions()`, which returns an
+  empty list. `sync_session.sessions_carrying_credentials()` decides;
+  `leftover_credentials.remove()` asks it immediately before and after an `os.rename`
+  into `.cinna/sync/`. If a new session has already recreated the folder, the old copy
+  stays there and the error names it.
 - **Re-mint identity guard** — `_make_remint` raises if the minted token's
   `agent_id` differs from the target, never clobbering the wrong workspace.
 - **One session finding per entry** — an intact entry emits at most one of

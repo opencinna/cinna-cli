@@ -110,3 +110,42 @@ def test_paused_session_is_left_alone(remote, sample_config, workspace_root):
         sync_session.start(sample_config, workspace_root)
     assert sync_session.status(sample_config).state == "paused"
     assert (local / "credentials/c.json").exists()
+
+
+@pytest.mark.parametrize("scoped", [True, False], ids=["with-list", "as-0.8.0"])
+def test_session_created_after_the_removal_deletes_nothing(
+    scoped, remote, sample_config, workspace_root
+):
+    """What ``cinna doctor`` relies on: a new session has no history, so a missing
+    local ``credentials/`` is not read as a deletion."""
+    from cinna import leftover_credentials
+    from cinna.config import list_agent_registry, upsert_agent_registry
+
+    local = workspace_dir(workspace_root)
+    _write(local, "main.py")
+    _write(remote, "credentials/credentials.json")
+    name = session_name(sample_config.agent_id)
+    old_create = ["sync", "create", "--name", name, "--sync-mode=two-way-safe",
+                  "--ignore-vcs", str(local), str(remote)]
+    # The folder did sync once, under a session that is gone now.
+    sync_session._run_mutagen(old_create, sample_config)
+    sync_session.flush(sample_config)
+    assert (local / "credentials/credentials.json").exists()
+    upsert_agent_registry(sample_config.agent_id, "https://p", "t", workspace_root)
+    assert not leftover_credentials.find(list_agent_registry()).removable
+    sync_session._run_mutagen(["sync", "pause", name], sample_config)
+    assert not leftover_credentials.find(list_agent_registry()).removable
+    sync_session._run_mutagen(["sync", "terminate", name], sample_config)
+
+    [item] = leftover_credentials.find(list_agent_registry()).removable
+    leftover_credentials.remove(item)
+    assert not (local / "credentials").exists()
+
+    if scoped:
+        sync_session.ensure_session(sample_config, workspace_root)
+    else:
+        sync_session._run_mutagen(old_create, sample_config)
+    sync_session.flush(sample_config)
+    sync_session.flush(sample_config)
+    assert (remote / "credentials/credentials.json").exists()
+    assert (local / "credentials").exists() is not scoped

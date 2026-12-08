@@ -3332,7 +3332,7 @@ def _format_token_label(status: str) -> str:
     "--yes",
     "-y",
     is_flag=True,
-    help="Apply every fix without prompting per category.",
+    help="Apply every fix without prompting, except removing local credentials/ copies.",
 )
 def doctor(dry_run: bool, yes: bool):
     """Diagnose and repair stale sync state on this machine.
@@ -3352,7 +3352,9 @@ def doctor(dry_run: bool, yes: bool):
     steps (each defaulting to Yes): delete stalled sessions, terminate active
     sessions (recreated on the next ``cinna dev``), and refresh expired tokens.
     Standalone expired tokens are reported as "manual action needed" and never
-    touched. ``--yes`` accepts every prompt; ``--dry-run`` only reports.
+    touched. Last, leftover local ``credentials/`` copies can be removed (default
+    No; the containers keep their own). ``--yes`` accepts every prompt except
+    that one; ``--dry-run`` only reports.
     """
     from cinna.doctor import run_doctor
 
@@ -3999,7 +4001,7 @@ def git_status(agent_ref: str | None):
 @click.option("--push", is_flag=True, help="Push to the remote after committing")
 @_git_agent_opt
 def git_commit(message: str, push: bool, agent_ref: str | None):
-    """Stage the agent's subdir and commit (honors the committed .gitignore)."""
+    """Stage the agent's subdir and commit (honors .gitignore, never credentials/)."""
     from cinna import git_versioning
 
     root, config = _resolve_sync_target(agent_ref)

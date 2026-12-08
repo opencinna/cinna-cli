@@ -153,11 +153,12 @@ authenticate the tunnel and auto-wake a suspended environment.
   - Open conflicts do not block it; the new session reports them again. The local
     `credentials/` stays, with a warning, when the container may not have all of
     it: a conflict or problem inside it, more conflicts than Mutagen lists, or
-    files that changed after the flush.
+    files that changed after the flush. It also stays when git tracks files in it.
   - If the new session cannot be created, `credentials/` stays and the next run
     finishes the job.
   - Without an old session to flush there is no proof the container has the same
-    files, so an existing local `credentials/` stays. It no longer syncs.
+    files, so an existing local `credentials/` stays. It no longer syncs;
+    [Doctor](../doctor/doctor.md) offers to remove it.
 - **Transparent recovery.** A stale shared daemon (wrong `MUTAGEN_SSH_PATH`) is
   bounced and retried once; a still-waking environment (WebSocket close `1013`) is
   retried with backoff before a friendly "environment still waking" error.

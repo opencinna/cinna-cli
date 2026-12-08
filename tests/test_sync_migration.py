@@ -271,7 +271,7 @@ def test_no_old_session_is_no_reason_to_delete(run, fake):
 def test_cleanup_waits_while_any_session_here_lacks_the_list(fake):
     marker = sync_session._cleanup_marker(fake.root)
     marker.parent.mkdir(parents=True)
-    proof = sync_session._credentials_fingerprint(fake.root)
+    proof = sync_session.credentials_fingerprint(fake.root)
     marker.write_text(json.dumps({"fingerprint": proof}))
     fake.sessions.append(fake.session("sync_new", NEVER_SYNC))
     sync_session.finish_credentials_cleanup(fake.config, fake.root)
@@ -347,3 +347,15 @@ def test_clone_extracts_everything_when_an_old_session_may_live(fake, monkeypatc
     assert len(fake.sessions) == 1
     monkeypatch.setattr(sync_session, "_run_mutagen", lambda *a, **k: _ok(returncode=1))
     assert not sync_session.clone_can_skip_never_synced(fake.config, fake.root)
+
+
+def test_migration_keeps_git_tracked_credentials(fake, capsys):
+    """Their removal could be committed and reach the agent through git."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=fake.root, check=True)
+    subprocess.run(["git", "add", "-f", "workspace"], cwd=fake.root, check=True)
+    sync_session.ensure_session(fake.config, fake.root)
+    assert [s["identifier"] for s in fake.sessions] == ["sync_new"]
+    assert fake.credentials.exists()
+    assert "git tracks files" in " ".join(capsys.readouterr().out.split())

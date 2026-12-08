@@ -695,7 +695,7 @@ It detects and fixes:
 ```bash
 cinna doctor              # diagnose, then walk the repair steps (each defaults to Yes)
 cinna doctor --dry-run    # report problems only; change nothing
-cinna doctor --yes        # accept every step non-interactively
+cinna doctor --yes        # accept every step, except removing local credentials/ copies
 ```
 
 `doctor` first prints the live `cinna-*` session inventory — each session tagged with the **agent** and **folder** it serves — so you can see what's running before deciding anything. Findings it can't fix itself (standalone expired tokens) are listed under **No automatic fix — manual action needed** and never touched.
@@ -777,7 +777,7 @@ claude        # or: opencode
 
 These never sync: the top-level `credentials/`, and `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/` and `.DS_Store` anywhere. Everything else does, large files included. The list is fixed; a `mutagen.yml` in the workspace has no effect.
 
-Up to 0.8.0 the list was not applied. The next `cinna dev`, `cinna sync push` / `pull` or `cinna doctor` replaces a session created back then: it syncs one last time, starts a new session, and removes the local `workspace/credentials/` copy. Do not delete that folder yourself while the old session exists: the deletion would reach the container.
+Up to 0.8.0 the list was not applied. The next `cinna dev`, `cinna sync push` / `pull` or `cinna doctor` replaces a session created back then: it syncs one last time, starts a new session, and removes the local `workspace/credentials/` copy. Do not delete that folder yourself while the old session exists: the deletion would reach the container. A copy left behind without such a session is listed by `cinna doctor`, which removes it only after you confirm (default No).
 
 ## Development
 
