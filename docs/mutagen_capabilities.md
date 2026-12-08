@@ -94,7 +94,7 @@ rm -rf /tmp/c-a /tmp/c-b
 
 **What we rely on:** ignores are fixed at `mutagen sync create` time, from `--ignore` flags. `mutagen sync create` does **not** read a `mutagen.yml` from the working directory or the sync root (only the global `~/.mutagen.yml`, or a file named with `--configuration-file`). cinna-cli up to 0.8.0 wrote one and relied on it, so its list was never applied.
 
-**Currently passed** (`src/cinna/sync_session.py:NEVER_SYNC`): `/credentials/`, `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/`, `.DS_Store`, plus `--ignore-vcs` and `--sync-mode=two-way-safe`. Everything else is Mutagen's default.
+**Currently passed** (`src/cinna/sync_scope.py:Scope.patterns`): the on-request and held-back paths, VCS folders, then `NEVER_SYNC` (`/credentials/`, `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/`, `.DS_Store`), plus `--ignore-vcs`, `--sync-mode=two-way-safe`, `--max-staging-file-size` and a label. Everything else is Mutagen's default.
 
 **Pattern rules:** a leading `/` anchors to the sync root, a trailing `/` matches directories only (not a symlink to one), and a bare name matches at any depth.
 
@@ -104,9 +104,13 @@ rm -rf /tmp/c-a /tmp/c-b
 - An existing session's ignores cannot be changed; it has to be terminated and recreated. Terminating deletes nothing on either side.
 - Deleting an ignored folder on one side does not reach the other. Under a session without the ignore, it does.
 - Deleting a folder whose other copy still contains an ignored folder (`pkg/` with a remote `pkg/__pycache__/`) does not delete that copy: `pkg` becomes a conflict.
+- The last matching pattern wins. An ignored folder is not entered, so `!a/b` needs `a/*`, not `a/`.
+- A recreated session has no history: one-sided files are copied, different ones become conflicts, nothing is deleted.
+- A file over `--max-staging-file-size` is refused only after that many bytes were transferred, and again on every cycle (read in the source, not measured).
+- **Traffic for ignored files** (measured 2026-12-08 through the ssh shim, one ignored file written every 3 s, 60 s each): nothing changing, 0 bytes. Changes on a side that polls (Linux without `CAP_SYS_ADMIN`, so the agent containers; measured with `force-poll`), 0 bytes. Changes on a side with a recursive watcher (macOS), about 118 frames and 2.8 KB, because every file event starts a cycle.
 - `sync flush` on a paused session exits 1 ("session is paused"); with open conflicts it exits 0.
 
-**Reproduce:** `uv run pytest tests/test_sync_session_real_mutagen.py`.
+**Reproduce:** `uv run pytest tests/test_sync_session_real_mutagen.py tests/test_sync_lifecycle_real_mutagen.py`.
 
 **Available sync modes** (`mutagen sync create --help`):
 - `two-way-safe` (cinna default) — both sides authoritative, conflicts halt

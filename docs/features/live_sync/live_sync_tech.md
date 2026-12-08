@@ -10,6 +10,14 @@ logic lives in `src/cinna/`, tests in `tests/`.
   resolution, the SSH-shim directory materializer, and daemon env construction.
 - `src/cinna/sync_ssh_shim.py` — `cinna-sync-ssh`, the SSH-style transport shim that
   bridges Mutagen to the platform `/sync-stream` WebSocket.
+- `src/cinna/sync_scope.py` — the classes, the manifest's `sync` section, the pattern
+  list, `Matcher` (Mutagen's ignore rules in Python) and the size guard.
+- `src/cinna/sync_state.py` — per-agent lock, the `cinna dev` marker, `last_sync_at`.
+- `src/cinna/sync_files.py` — `ls` / `get` / `put`, the scope editor, `free-space`, the
+  checks behind `unsync --delete-files`.
+- `src/cinna/sync_overview.py` — `sync sessions` / `stop`, `account synced-agents`.
+- `src/cinna/mutagen_names.py` — binary, data directory, session name, saved-session
+  lookup; import-light for the shim and the polled command.
 - `src/cinna/mutagen_runtime.py` — detect/install Mutagen and gate startup on the
   platform's version pin.
 - `src/cinna/sync.py` — tarball/zip extraction used **only** for the initial clone
@@ -27,7 +35,11 @@ logic lives in `src/cinna/`, tests in `tests/`.
   path-traversal/symlink/size guards), `tests/test_sync_migration.py` (ignore flags,
   clone filter, migration order and every refusal),
   `tests/test_sync_session_real_mutagen.py` (the same against a real Mutagen with its
-  own daemon and two local folders; skipped when Mutagen is missing).
+  own daemon and two local folders; skipped when Mutagen is missing),
+  `tests/test_sync_lifecycle_real_mutagen.py` (pause, resume, scope changes, parallel
+  commands and cleanup through the real shim and a real agent, with
+  `tests/fake_core.py` as the platform), `tests/test_sync_scope.py`,
+  `tests/test_sync_files.py`, `tests/test_sync_overview.py`, `tests/test_sync_tui.py`.
 
 ## Command surface
 
@@ -38,6 +50,15 @@ Each `cinna sync` verb → its handler in `src/cinna/main.py`:
 - `cinna sync push` → `src/cinna/main.py:sync_push()`
 - `cinna sync pull` → `src/cinna/main.py:sync_pull()`
 - `cinna sync resolve` → `src/cinna/main.py:sync_resolve()`
+- `cinna sync ls` / `get` / `put` → `src/cinna/main.py:sync_ls()` / `sync_get()` / `sync_put()`
+- `cinna sync scope` → `src/cinna/main.py:sync_scope_cmd()`
+- `cinna sync sessions` / `stop` → `src/cinna/main.py:sync_sessions()` / `sync_stop()`
+- `cinna account synced-agents` → `src/cinna/main.py:account_synced_agents()`
+- `cinna agent free-space` → `src/cinna/main.py:agent_free_space()`
+- `cinna agent unsync --delete-files` → `src/cinna/account.py:run_agent_unsync()`
+
+With `--json` the result is the last stdout line (`{"result": "ok", …}` or
+`{"result": "error", "code", "detail"}`); progress lines may come before it.
 
 Related foreground commands: `cinna dev` → `src/cinna/main.py:dev()`, `cinna redev`
 → `src/cinna/main.py:redev()` (both via `src/cinna/main.py:_run_dev_session()`).
@@ -51,19 +72,27 @@ child via `--agent`).
 
 - `session_name(agent_id)` — `cinna-<first 8 hex of agent id>`; one stable session
   per agent.
-- `start(config, workspace_root)` — the foreground owner: upserts the registry,
-  `ensure_daemon_running`, **terminates any same-named session**
-  so there is exactly one owner, then `_create_session`. A session without the ignore
-  list goes through `migrate_session()` instead. Used by `cinna dev`.
-- `ensure_session(config, workspace_root)` — the headless counterpart: same setup but
-  **reuses** an existing session, creating one only if missing. It replaces one only
-  through `migrate_session()`.
+- `start(config, workspace_root)` — the foreground owner. Sets the `cinna dev` marker,
+  then takes over a session on this folder with a pause and resume, so that the new
+  tunnel announces `foreground`. A halted session, or one on another folder, is
+  terminated and created afresh.
+- `ensure_session(config, workspace_root)` — the headless counterpart. Under
+  `locked()`: `wake()`, then `_ensure_locked()` creates, resumes or re-scopes.
+- `sync_now()` — `ensure_session()` plus `flush()`. `sync_before_run()` wraps it for
+  `exec` and `chat`: only when `has_saved_session()` finds the session in Mutagen's
+  files, output on stderr, any failure raised.
+- `wake(config, workspace_root)` — `POST …/wake`; re-mints a refused token through the
+  account; a 404 means an older server.
+- `_check_sizes()` — `measure_held()` (core's folder sizes through
+  `sync_scope.choose_held()`) plus `big_local_files()`, saved to
+  `.cinna/sync/held-back.json`.
   Used by `cinna sync push`/`pull` so a scripted builder reuses a live `cinna dev`
   session and leaves a detached one persisting in the daemon.
 - `_create_session(config, workspace_root)` — builds the OpenSSH-style remote URL
   `cinna@cinna-agent-<agent_id>:/app/workspace` <!-- nocheck --> and runs
   `mutagen sync create --name … --sync-mode=two-way-safe --ignore-vcs` plus one
-  `--ignore` per `NEVER_SYNC` entry. Retries
+  `--ignore` per `Scope.patterns` entry, the `cinna-scope` label with
+  `Scope.digest`, and `--max-staging-file-size`. Retries
   transparently on a stale daemon and on a still-waking env (see guardrails).
 - `flush(config, timeout, workspace_root=None)` — `mutagen sync flush <session>`;
   blocks until the cycle settles. Parked conflicts do **not** fail the flush (they
@@ -72,7 +101,8 @@ child via `--agent`).
   "synchronization failed while waiting for flush response") means the session
   lost its remote: `heal_session()`, then one more flush. `strict=True` raises on
   every non-zero exit.
-- `migrate_session(config)` — refuse a paused or halted session; strict flush (up to
+- `migrate_session(config)` — replaces a session whose ignore list or `cinna-scope`
+  label is out of date. Refuse a paused or halted session; strict flush (up to
   three, until `credentials_fingerprint()` is the same before and after); re-read the
   session (same identifier, both ends connected, no `lastError`); write the cleanup
   marker unless `_unsynced_credentials()` names something; terminate by identifier;
@@ -82,8 +112,8 @@ child via `--agent`).
   the local `credentials/` during a migration. Needs the marker, a session on this folder, nothing from
   `sessions_carrying_credentials()`, an unchanged fingerprint, and no git-tracked file. Also called by
   `start` / `ensure_session`, which is how an interrupted migration finishes.
-- `clone_can_skip_never_synced(config, workspace_root)` — asked by
-  `src/cinna/bootstrap.py:provision_workspace()` before the clone. See the guardrail
+- `clone_patterns(config, workspace_root, scope)` — asked by
+  `src/cinna/bootstrap.py:clone_workspace()` before the clone. See the guardrail
   below.
 - `reconnect(config, timeout=RECONNECT_TIMEOUT)` — `mutagen sync resume <session>`
   restarts a running session's loop (an immediate reconnect instead of Mutagen's
@@ -92,7 +122,7 @@ child via `--agent`).
   WebSocket upgrade).
 - `heal_session(config, workspace_root)` — `reconnect()`; on an auth refusal in an
   account-managed workspace (`doctor._account_root_for()`), re-mint through
-  `doctor._make_remint()`, reload the config, and reconnect again. Returns
+  `doctor._make_remint()`, put the new token into `config`, and reconnect again. Returns
   `(status, config)`. Callers pass `workspace_root` so the re-mint can happen:
   `main.sync_push()` / `sync_pull()` / `git_checkout()`,
   `account._establish_sync_session()`, `local_import._push_workspace()`,
@@ -163,7 +193,10 @@ child via `--agent`).
   re-read every call so token rotations take effect), env fallback **only** when no
   registry entry, gated by a `CINNA_AGENT_ID == argv agent_id` match to prevent
   cross-agent leakage.
-- `_run(ws_url, token, preamble)` — connect with `Authorization: Bearer <token>`,
+- `_pause_and_wait()` — on close `4408` / `4409`, start a detached
+  `mutagen sync pause` and keep the pipes open until it lands (10 s at most).
+- `_run(ws_url, token, preamble, agent_id)` — connect with `Authorization: Bearer
+  <token>`, `X-Cinna-Sync-Caps: pause` and `X-Cinna-Sync-Mode`,
   send `{"remote_command": [...]}` as the first frame, then pump stdin→WS and
   WS→stdout concurrently, exiting on `FIRST_COMPLETED`.
 
@@ -180,9 +213,13 @@ child via `--agent`).
 
 ## Config & registry
 
-- `src/cinna/sync_session.py:NEVER_SYNC` — the one ignore list, used by the session
-  flags, the clone filter (`never_synced()`) and the migration check
-  (`has_never_sync()`, against `ignore.paths` in the session JSON). `mutagen.yml` is no
+- `src/cinna/sync_scope.py:Scope` — `patterns` is the one list behind the `--ignore`
+  flags, core's `exclude=` and the extract filter. `NEVER_SYNC` comes last, so no
+  re-include can win over it; `has_never_sync()` checks that order in the session JSON.
+- `.cinna/sync/held-back.json` — the size guard's last verdict.
+- `~/.cinna/sync/` — per agent: `.lock`, `.dev` (the marker) and `.json`
+  (`last_sync_at`).
+- The old list: `mutagen.yml` is no
   longer written; existing files are left alone and have no effect.
 - `.cinna/sync/credentials-cleanup.json` — the migration's marker: a fingerprint of
   names, sizes and mtimes under `workspace/credentials/`, never contents. Removed once
@@ -200,6 +237,9 @@ child via `--agent`).
 
 ## External contracts
 
+- **Sync scope and lifecycle:** `POST /api/v1/cli/agents/{id}/wake`, and under
+  `/workspace`: `GET ?exclude=`, `GET /entries`, `GET /archive`, `PUT /file`. Coded
+  errors are `{"detail": {"code", "message"}}`; an uncoded 404 is an older server.
 - **Endpoints:** `GET /api/v1/cli/agents/{id}/sync-runtime` (version pin) and
   `WSS /api/v1/cli/agents/{id}/sync-stream` (the Mutagen tunnel). The shim's first WS
   frame is `{"remote_command": ["mutagen-agent", …]}`; the platform proxies to the
@@ -217,8 +257,20 @@ child via `--agent`).
 
 ## Edge cases & guardrails (preserve these)
 
-- **`start` terminates, `ensure_session` reuses.** `cinna dev` must own exactly one
-  session; `cinna sync push`/`pull` must not kill a live `cinna dev` session.
+- **Strip `MUTAGEN_PROMPTER` before running mutagen from the shim.** Mutagen sets it
+  for its ssh child, and a `mutagen` that inherits it acts as a password prompter.
+- **The shim must not exit before the pause lands**, or Mutagen reconnects first. A
+  pausing Mutagen waits for a poll answer that cannot come, so the shim leaves once
+  Mutagen writes to it again (after 1.5 s).
+- **An auto path in an on-request folder needs `/a/*` plus `!/a/b` on every level.**
+  Mutagen does not enter an ignored folder. `--ignore` is parsed as CSV, hence
+  `_ignore_flag()`.
+- **Files over the staging limit are ignored, not only capped.** Mutagen transfers up
+  to the limit before it refuses, on every cycle.
+- **`sync sessions` sets `MUTAGEN_DISABLE_AUTOSTART=1`.** A starting daemon resumes
+  every saved session.
+- **`start` and `ensure_session` both reuse.** `cinna sync push`/`pull` must not kill
+  a live `cinna dev` session, and `cinna dev` must not drop a paused session's history.
   (`tests/test_sync_session.py:test_ensure_session_reuses_existing` /
   `test_ensure_session_creates_when_missing`.)
 - **Never delete a never-synced path locally while a session without the list
@@ -226,11 +278,11 @@ child via `--agent`).
   and "no old session found" is never a reason to delete.
   (`tests/test_sync_migration.py`.)
 - **A filtered clone under an old session is the same deletion.** When such a session
-  is registered on the clone's folder, `clone_can_skip_never_synced()` terminates it if
-  the folder is gone or empty (nothing left to flush), and otherwise makes the clone
-  extract everything. The same when the daemon cannot be asked.
+  is registered on the clone's folder, `clone_patterns()` terminates it if the
+  folder is gone or empty (nothing left to flush), and otherwise leaves out only what
+  that session ignores. Everything is extracted when the daemon cannot be asked.
   (`test_clone_into_a_deleted_folder_ends_the_old_session_first`,
-  `test_clone_extracts_everything_when_an_old_session_may_live`.)
+  `test_clone_leaves_out_only_what_a_leftover_session_ignores`.)
 - **Mutagen lists ten conflicts and counts the rest** in `excludedConflicts`
   (`excludedScanProblems` / `excludedTransitionProblems` for problems). An empty match
   in the list is no proof when that count is set.

@@ -99,8 +99,9 @@ same `bundle_id`):
   chat attachments, task attachments, MCP `get_file_upload_url` uploads.
 - `app-data/cache/` — Disposable caches the scripts may rebuild on demand.
 
-**What the CLI developer sees:** the `workspace/app-data/` directory synced to
-your machine is the publisher working install's *own* app-data volume — the
+**What the CLI developer sees:** `app-data/` does not sync live by default (see
+[Live Sync](./features/live_sync/live_sync.md)); fetch from it with `cinna sync get`.
+It is the publisher working install's *own* app-data volume — the
 developer's personal runtime state. It is **not** content that gets shipped
 when you publish a new bundle revision: bundle revisions snapshot only the
 bundle-owned folders above. Every other user who installs the bundle gets a
@@ -115,7 +116,7 @@ Synced from the platform:
 
 ### Sync session
 
-A single Mutagen sync session per agent, named `cinna-<short-agent-id>`. Created on `cinna setup` (and resumed / re-created by `cinna dev`), lives until `cinna disconnect`. The Mutagen daemon persists across sessions and across multiple agents.
+A single Mutagen sync session per agent, named `cinna-<short-agent-id>`. Created on `cinna setup` (and resumed / re-created by `cinna dev`), paused when idle, lives until `cinna disconnect`. The Mutagen daemon persists across sessions and across multiple agents.
 
 ### Building Mode / Building Prompt
 
@@ -294,7 +295,7 @@ authoring convention.
 | **Account workspace** | `cinna account` (setup, set-token, agents, status, refresh-context, user-workspace, credentials — `list` shows each credential's slot and a *Shared with you* section, `--owned/--shared`, `--json`; `not_owner` on a shared row); desktop-managed workspaces | [business](features/account_workspace/account_workspace.md) · [tech](features/account_workspace/account_workspace_tech.md) · [acceptance](features/account_workspace/account_workspace_acceptance.md) |
 | **Agent management** | `cinna agent` (sync — which also starts the sync session, unsync, create, restart-env, rebuild-env — which waits for the health check, show — with each credential's slot, prompts pull / diff / push, model show / set — the model per mode, merged client-side and applied by a rebuild, status) | [business](features/agent_management/agent_management.md) · [tech](features/agent_management/agent_management_tech.md) · [acceptance](features/agent_management/agent_management_acceptance.md) |
 | **Agent schedules** | `cinna agent schedule` (list, generate, create, update, run, logs, delete) | [business](features/agent_schedules/agent_schedules.md) · [tech](features/agent_schedules/agent_schedules_tech.md) · [acceptance](features/agent_schedules/agent_schedules_acceptance.md) |
-| **Live sync** | `cinna sync` (status, conflicts `[--diff]`, push, pull, resolve) + Mutagen transport; the session is started by `cinna agent sync` so the first push has a baseline | [business](features/live_sync/live_sync.md) · [tech](features/live_sync/live_sync_tech.md) · [acceptance](features/live_sync/live_sync_acceptance.md) |
+| **Live sync** | `cinna sync` (status, conflicts `[--diff]`, push, pull, resolve, ls, get, put, scope, sessions, stop) + Mutagen transport; idle pause, sync scope, size guard; the session is started by `cinna agent sync` so the first push has a baseline | [business](features/live_sync/live_sync.md) · [tech](features/live_sync/live_sync_tech.md) · [acceptance](features/live_sync/live_sync_acceptance.md) |
 | **Remote exec** | `cinna exec` | [business](features/remote_exec/remote_exec.md) · [tech](features/remote_exec/remote_exec_tech.md) · [acceptance](features/remote_exec/remote_exec_acceptance.md) |
 | **Remote chat** | `cinna chat` (incl. `--attach` / `--show` to recover or read an existing session; poll failures retried within `--timeout`) · `cinna agent scenarios list / run` (replay `docs/test_scenarios/` Say rows, one session per row) | <!-- nocheck: agent-workspace path --> [business](features/remote_chat/remote_chat.md) · [tech](features/remote_chat/remote_chat_tech.md) · [acceptance](features/remote_chat/remote_chat_acceptance.md) |
 | **Agent API** | `cinna agent-api` (enable, refresh, spec, call, access list/issue/revoke/scopes; consumer side: connections [spec, scopes], request file/list) · `connect agent-api --scopes` · `cinna api` · `cinna connect agent-api` | [business](features/agent_api/agent_api.md) · [tech](features/agent_api/agent_api_tech.md) · [acceptance](features/agent_api/agent_api_acceptance.md) |
@@ -470,11 +471,11 @@ The version, once verified, is cached in `.cinna/config.json` under `mutagen_ver
 
 ### Ignore list
 
-`sync_session.NEVER_SYNC` is passed to `mutagen sync create` as `--ignore` flags, and the initial clone skips the same paths. Mutagen does not read a `mutagen.yml` from the workspace; the CLI wrote one up to 0.8.0 and it had no effect. Sessions from then are replaced on first use — see [Live Sync](./features/live_sync/live_sync.md).
+`sync_scope.Scope.patterns` (on-request, held-back and never-synced paths) is passed to `mutagen sync create` as `--ignore` flags, and the initial clone skips the same paths. Mutagen does not read a `mutagen.yml` from the workspace; the CLI wrote one up to 0.8.0 and it had no effect. Sessions from then are replaced on first use — see [Live Sync](./features/live_sync/live_sync.md).
 
 ### Env warmth
 
-Opening the sync WebSocket keeps the remote env warm. The platform heartbeats `last_sync_activity_at` server-side while the WS is open; on disconnect it waits a grace period (default 5 min) before suspending. Reconnecting within grace cancels the timer. A suspended env auto-activates on the next sync-WS handshake — `cinna dev` may take a few seconds on first-of-day runs.
+Opening the sync WebSocket keeps the remote env warm. The platform heartbeats `last_sync_activity_at` server-side while the WS is open; on disconnect it waits a grace period (default 5 min) before suspending. Reconnecting within grace cancels the timer. After 15 idle minutes the platform closes the tunnel and the CLI pauses the session; a reconnect never wakes a suspended env. Commands wake it with `POST /wake` first — `cinna dev` may take a few seconds on first-of-day runs.
 
 ### Conflicts
 

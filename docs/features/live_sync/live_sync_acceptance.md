@@ -291,6 +291,50 @@ session lifecycle, or resolution — that's where the subtle bugs live.
 - **Watch for:** any file missing from the container's `credentials/`; the local
   folder removed although the flush failed; a second replacement on the next push.
 
+### 19. An idle session pauses and the next command runs new code
+
+- **Goal:** a forgotten session stops keeping the container awake, and nothing is lost.
+- **Setup:** a synced test agent on a server with a short idle timeout.
+- **Steps:** wait past the timeout; `cinna sync sessions`; edit `scripts/probe.py`; <!-- nocheck -->
+  `cinna exec --agent <slug> python scripts/probe.py`. Then suspend the environment in
+  the web UI, wait a minute, and check its state there.
+- **Expected:** the session is `paused`; exec prints the new output with no conflict;
+  the suspended environment stays suspended until the next command.
+- **Watch for:** the environment waking by itself; exec running the old file; a conflict
+  on the edited file; an open, idle `cinna dev` being closed.
+
+### 20. The first 0.9.0 run narrows a 0.8.1 session
+
+- **Setup:** a test agent synced by 0.8.1, with files in `app-data/` and `logs/` on both
+  sides. Note a checksum of both folders in the container.
+- **Steps:** `cinna sync push --agent <slug>` twice; delete the local `logs/`; push again.
+- **Expected:** "its scope changed" once only; both local folders are still there after
+  the first push; the container's checksums never change.
+
+### 21. Scope, size guard and on-request files
+
+- **Steps:**
+  ```bash
+  cinna sync scope --auto app-data/memory/ && cinna sync push
+  cinna exec sh -c 'mkdir -p files/big && head -c 300000000 /dev/zero | split -b 50m - files/big/p'
+  cinna sync ls files/
+  cinna sync get logs/ --since 7d
+  cinna sync put t.csv app-data/in/ ; cinna sync put t.csv app-data/in/
+  ```
+  Create `files/big` while no session exists, then push.
+- **Expected:** only `app-data/memory/` of `app-data/` syncs; `files/big/` is held back
+  and named, the rest of `files/` syncs; `fetched/logs/` has recent files only; the
+  second `put` fails with `file_exists`.
+- **Watch for:** the session being replaced on every push.
+
+### 22. Cleanup leaves the cloud agent whole
+
+- **Steps:** `cinna agent free-space <slug> --json`, then edit a file and
+  `cinna agent unsync <slug> --delete-files --yes --json`.
+- **Expected:** files that exist only locally are listed under `kept`; the edit reaches
+  the container before the local folder goes; the container's file list is unchanged
+  otherwise. With an open conflict: exit 1, `unsynced_changes`, nothing deleted.
+
 ## Cross-cutting invariants (must hold across all scenarios)
 
 - **No silent clobber / no silent loss** — a two-sided edit always parks a conflict;

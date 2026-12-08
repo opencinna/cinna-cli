@@ -637,7 +637,7 @@ cd hr-manager-agent/
 cinna redev    # remote wins the initial conflicts, then a normal dev session
 ```
 
-### `cinna sync status | conflicts | push | pull | resolve`
+### `cinna sync status | conflicts | push | pull | resolve | ls | get | put | scope | sessions | stop`
 
 Inspect and drive the sync session. `status` / `conflicts` are read-only views (safe alongside a live `cinna dev`); `push` / `pull` / `resolve` are for scripted (headless) builders who aren't running the TUI. All accept `--agent <ref>` to target a synced child workspace from the account root.
 
@@ -646,10 +646,17 @@ Inspect and drive the sync session. `status` / `conflicts` are read-only views (
 - `push [--force]` — ensure a session, then flush and block until settled. `--force` resolves any parked conflicts in favor of **local** first ("my local is the truth"). The session persists in the daemon so later edits keep syncing. A flush that ends with conflicts never prints "Sync settled": it warns with the count and points at `conflicts --diff`. (`cinna agent sync` already started the session on the fresh clone, so edits made after attaching don't come back as conflicts.)
 - `pull [--force]` — the mirror; `--force` resolves in favor of **remote** (e.g. after the backend regenerates managed files).
 - `resolve --prefer local|remote` — clear parked conflicts in one command. `local` deletes the remote losing copies (your version propagates out); `remote` backs up your local copies under `.cinna/sync/` and takes the container's version. Replaces the manual kill/delete/restart dance.
+- `ls [path] [--since 7d]` — files in the container with sizes and dates; downloads nothing.
+- `get <path> [--since 7d] [--max-size 50MB]` — a one-time copy into `fetched/`, beside `workspace/`. It is not synced.
+- `put <file> <path> [--force]` — upload test data to an on-request path (at most 100 MB).
+- `scope [--auto <path>] [--on-request <path>]` — show or change what syncs live.
+- `sessions` / `stop <identifier>` — every Mutagen session on this machine; pause one of them.
+
+`cinna account synced-agents [--sizes]` lists the local copies of an account, and `cinna agent free-space <agent>` removes `fetched/` and old local runtime data.
 
 ### `cinna exec <command…>`
 
-Stream a command through the platform to the remote agent environment. Output streams back live; Ctrl+C aborts. Exit code matches the remote process.
+Stream a command through the platform to the remote agent environment. Output streams back live; Ctrl+C aborts. Exit code matches the remote process. When this machine syncs the agent, local edits are synced first and a failed sync stops the command; `--no-sync` skips that. `cinna chat` does the same.
 
 The command runs with the **workspace root (`/app/workspace`) as its working directory**, so relative paths resolve against the synced workspace — e.g. `cinna exec python scripts/main.py` runs `/app/workspace/scripts/main.py` (the same cwd the scheduler uses). No need to prefix paths with `/app/workspace/`. `--cwd /app` starts at the container's app root instead. The command must be a program, not a shell builtin — hand pipes, redirects and `&&` to a shell: `cinna exec sh -c 'a | b'`.
 
@@ -754,7 +761,7 @@ my-agent/
 **Persistence tiers** mirror the platform's bundle/install model:
 
 - **Bundle-owned** folders (`scripts/`, `docs/`, `webapp/`, `knowledge/`, `files/`, `workspace_requirements.txt`, `workspace_system_packages.txt`) are part of what gets snapshotted when a new bundle revision is published. As the developer/publisher, your edits here become the next shipped revision.
-- **`app-data/`** is the per-user persistent runtime volume. On the platform it lives in an `AppDataVolume` keyed by `(user_id, bundle_id)` — one volume per user per bundle, bind-mounted into the agent container at `/app/workspace/app-data`. It is **not** part of bundle revisions: when you publish, only the bundle-owned folders are snapshotted, and every user who installs your bundle gets their own fresh app-data volume. On the platform side the volume survives `apply-update` (bundle folders are overwritten, app-data is never touched) and uninstall/reinstall (orphaned, not deleted; reattaches by `bundle_id`). What you see synced to your local `workspace/app-data/` is your *own* developer install's app-data — useful for inspecting runtime output your scripts produce. It's gitignored by default since it's per-user runtime state, not bundle content.
+- **`app-data/`** is the per-user persistent runtime volume. On the platform it lives in an `AppDataVolume` keyed by `(user_id, bundle_id)` — one volume per user per bundle, bind-mounted into the agent container at `/app/workspace/app-data`. It is **not** part of bundle revisions: when you publish, only the bundle-owned folders are snapshotted, and every user who installs your bundle gets their own fresh app-data volume. On the platform side the volume survives `apply-update` (bundle folders are overwritten, app-data is never touched) and uninstall/reinstall (orphaned, not deleted; reattaches by `bundle_id`). It does not sync to your machine by default; `cinna sync get app-data/…` fetches from your *own* developer install's volume. It's gitignored by default since it's per-user runtime state, not bundle content.
 
   Where scripts should put what:
   - **`storage/`** — long-lived runtime state (databases, JSON, CSVs, generated reports). Anything the agent must keep across sessions and bundle updates.
@@ -775,7 +782,11 @@ claude        # or: opencode
 
 `cinna sync` drives Mutagen in `two-way-safe` mode and ignores VCS folders. When the same file changes on both sides, Mutagen parks a conflict (it does **not** pick a winner, and does not write `.conflict.*` files in this mode) — list them with `cinna sync conflicts` (add `--diff` to compare the two copies of each), then clear them with `cinna sync resolve --prefer local` (your edits win) or `--prefer remote` (the container's version wins). For a non-interactive flush, `cinna sync push` / `cinna sync pull` settle the session and exit.
 
-These never sync: the top-level `credentials/`, and `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/` and `.DS_Store` anywhere. Everything else does, large files included. The list is fixed; a `mutagen.yml` in the workspace has no effect.
+`app-data/`, `logs/`, `databases/` and `uploads/` do not sync live: list them with `cinna sync ls`, fetch with `cinna sync get`. To change that, use `cinna sync scope`, which edits the `sync` section of `workspace/cinna-agent.json`. A folder over 200 MB or a file over 100 MB is held back and named; the rest syncs.
+
+An idle session is paused after 15 minutes (a server setting), so the container can be suspended. The next `cinna` command for that agent resumes it and syncs your edits.
+
+These never sync: the top-level `credentials/`, and `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/` and `.DS_Store` anywhere. The list is fixed; a `mutagen.yml` in the workspace has no effect.
 
 Up to 0.8.0 the list was not applied. The next `cinna dev`, `cinna sync push` / `pull` or `cinna doctor` replaces a session created back then: it syncs one last time, starts a new session, and removes the local `workspace/credentials/` copy. Do not delete that folder yourself while the old session exists: the deletion would reach the container. A copy left behind without such a session is listed by `cinna doctor`, which removes it only after you confirm (default No).
 

@@ -36,8 +36,16 @@ authenticate the tunnel and auto-wake a suspended environment.
 
 - **Sync session** — one Mutagen session per agent, named `cinna-<short-agent-id>`
   (first 8 hex chars of the agent id). Created by `cinna setup` / `cinna dev`,
-  reused by the one-shot `cinna sync` verbs, torn down on `cinna disconnect` or when
-  the `cinna dev` TUI exits.
+  reused by the one-shot `cinna sync` verbs, paused when idle, torn down on
+  `cinna disconnect` or when the `cinna dev` TUI exits.
+- **Sync scope** — every workspace path is in one of three classes. **Auto** syncs
+  live: everything not named below. **On request** is listed and fetched by command:
+  `app-data/`, `logs/`, `databases/`, `uploads/`. **Never** is not synced, cloned or
+  fetched: `credentials/`, `node_modules/`, `.venv/`, caches, `.DS_Store`.
+- **Held back** — an auto path too big to sync live: a folder over 200 MB or a file
+  over 100 MB.
+- **`fetched/`** — one-time copies from `cinna sync get`, beside `workspace/`. Not
+  synced and never committed.
 - **Mutagen daemon** — a single shared, user-owned daemon process. It serves every
   agent the user has synced; its environment is captured **once** at start, which is
   why agent identity is never trusted from the daemon env (see below).
@@ -65,6 +73,41 @@ authenticate the tunnel and auto-wake a suspended environment.
    version. No explicit push.
 3. `cinna sync status` (read-only, safe alongside a live `cinna dev`) shows the
    session state, pending counts each direction, conflict count, and any last error.
+
+### Idle sessions
+
+1. A session with no file changes and no `cinna exec` for the server's timeout
+   (15 minutes by default) is closed by the platform, and the CLI pauses it. The
+   container can then be suspended. Suspending it in the web UI pauses the session
+   too; nothing wakes it behind your back.
+2. Edits made while paused wait. The next `cinna sync push` / `pull`, `cinna exec`,
+   `cinna chat`, `cinna dashboards` read or `cinna dev` wakes the container, resumes
+   and flushes. The pause keeps the sync history, so they arrive as plain changes.
+3. An open `cinna dev` is not closed for being idle. If its container is suspended,
+   it shows Paused; `r` wakes the container and resumes.
+4. `cinna sync sessions` lists every Mutagen session on the machine, and
+   `cinna sync stop <identifier>` pauses one. Listing never starts the Mutagen daemon.
+
+### Runtime data on request
+
+- `cinna sync ls logs/` shows remote files with sizes and dates; nothing is
+  downloaded. `cinna sync get logs/ --since 7d` copies them into `fetched/`, up to
+  50 MB unless `--max-size` says more. `cinna sync put test.csv app-data/in/` uploads
+  test data, and needs `--force` to overwrite.
+- Or look in place with `cinna exec`.
+
+### Changing the scope
+
+- `cinna sync scope` shows it. `--auto <path>` and `--on-request <path>` edit the
+  `sync` section of `workspace/cinna-agent.json` and create the file when missing.
+- A change, made here or arriving through sync, applies at the next sync command,
+  which replaces the session once.
+
+### Freeing disk space
+
+- `cinna agent free-space <agent>` removes `fetched/` and old local copies of paths
+  that do not sync. `cinna agent unsync <agent> --delete-files` removes the whole
+  local copy. `cinna account synced-agents --sizes` shows what each agent takes.
 
 ### Inspecting conflicts
 
@@ -132,6 +175,40 @@ authenticate the tunnel and auto-wake a suspended environment.
   (`GET /sync-runtime`); the CLI refuses to start on a mismatched **minor** version
   (a patch-level difference only warns), because wire-protocol bumps can break sync
   silently.
+- **`exec` and `chat` never run old code silently.** When this machine has a sync
+  session for the agent, they sync first, and a failed sync stops them. `--no-sync`
+  skips it. Open conflicts only warn (on stderr). Without a session Mutagen is not
+  touched.
+- **The manifest only adjusts the defaults.** Paths are relative, without `..` or
+  globs, and the most specific one wins. "Never" paths cannot be listed. One invalid
+  entry means the defaults apply, with a warning; never "sync everything".
+- **A scope change deletes nothing.** The old session is flushed and replaced. A path
+  that stops syncing stays on both sides. A path that starts syncing is copied where
+  it is missing, and becomes a conflict where both sides differ. So an old local copy
+  can bring back a file that was deleted in the container.
+- **The size guard runs before a session is created or resumed.** It names the
+  smallest path that explains the size and syncs the rest. A held-back folder is
+  released only under 100 MB (a file under 50 MB), so hovering at the limit changes
+  nothing. A folder named under `auto` is included whatever its size; single files
+  over 100 MB never sync live.
+  - It does not watch a running session: a folder that grows meanwhile syncs until
+    the next pause. If it grew while paused, the old session finishes syncing it once
+    before it is held back, because only a completed sync keeps your other edits free
+    of false conflicts.
+- **Cleanup deletes only what the container has.** `free-space` removes a local file
+  when the container has the same content or a newer version, no session covers the
+  path, and git does not track it. `unsync --delete-files` refuses with
+  `unsynced_changes` on a failed flush, a conflict, a file that exists only here,
+  unpushed commits or a nested git repository, and refuses while `cinna dev` is open.
+- **One command at a time per agent.** Commands that create, resume or replace a
+  session wait for each other.
+- **Older servers.** No idle pause; the tunnel wakes the container as before. The
+  first clone downloads everything and filters on extract, with the same result.
+  `ls` / `get` / `put` say "needs a newer server", and the size guard is skipped with
+  a warning. A container with an older core needs `cinna agent rebuild-env`.
+- **Known limit: local changes to ignored files keep a session open on a Mac.**
+  Mutagen's macOS watcher starts a small sync cycle for every file event, ignored or
+  not. Changes to ignored files in the container cause no traffic.
 - **Some paths never sync, in either direction.** The workspace's top-level
   `credentials/` (backend-managed, regenerated in the container on every env
   restart), and at any depth `node_modules/`, `.venv/`, `.cinna/`, `__pycache__/`,
@@ -148,7 +225,7 @@ authenticate the tunnel and auto-wake a suspended environment.
   other command that ensures a session) and `cinna doctor` flush such a session,
   terminate it, create a new one, check the new one has the list, and only then
   remove the local `workspace/credentials/`. Nothing is deleted in the container.
-  - A session that cannot finish the flush (paused, halted, disconnected) is left
+  - A session from then that cannot finish the flush (paused, halted, disconnected) is left
     exactly as it was and the command fails with the reason.
   - Open conflicts do not block it; the new session reports them again. The local
     `credentials/` stays, with a warning, when the container may not have all of
@@ -196,6 +273,7 @@ cinna sync <verb> ──► sync_session.py ──► mutagen CLI ──► Muta
 
 - **Git Versioning** ([../git_versioning/git_versioning.md](../git_versioning/git_versioning.md)) —
   the orthogonal second layer on the same folder. Mutagen ignores `.git`;
+  `cinna git pull` / `link` refuse while a session from 0.8.0 or older exists;
   `cinna git checkout --reload` rides this sync to make a restored version live.
 - **Remote Exec** — `cinna exec` runs commands in the same `/app/workspace` Mutagen
   mirrors into, so a synced edit is immediately executable; local-wins conflict

@@ -158,6 +158,11 @@ conventions regardless of whether git is on.
   - `checkout` neither restores nor changes them.
   - `pull` is not blocked by local changes to tracked ones. If the remote changed the
     same file, git refuses instead of overwriting it.
+  - `pull` and `link` refuse, before git changes anything, while a sync session from
+    cinna-cli 0.8.0 or older exists (paused and halted ones too): it would carry their
+    changes into the container. `cinna sync push` or `cinna doctor` fixes that. If the
+    Mutagen daemon does not answer, only a repo that tracks such files is refused.
+- **`fetched/` is never committed** (one-time copies from `cinna sync get`).
 
 ## Multi-agent / multi-clone behavior
 

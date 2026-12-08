@@ -59,6 +59,10 @@ drops cleanly into scripts and CI-style checks.
 
 ## Business rules / guardrails
 
+- **Local edits go first.** When this machine has a sync session for the agent,
+  `cinna exec` wakes the container, resumes the session and flushes before it runs
+  anything. A failed sync stops it; `--no-sync` runs what the container has. Conflicts
+  only warn, on stderr. See [Live Sync](../live_sync/live_sync.md).
 - **Exit code is faithful.** A normal finish exits with the remote process's exit
   code; a remote interruption exits `130`; a local Ctrl+C exits `130`; a remote
   error event exits `1`. This makes `cinna exec` safe to chain (`cinna exec … &&

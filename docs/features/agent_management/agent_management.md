@@ -86,6 +86,8 @@ This doc covers the agent **lifecycle** verbs. The CRON automation subgroup
    registry entry. **User workspace files are preserved.**
 2. It is the account-workspace equivalent of `cinna disconnect` run inside the
    child folder, plus the server-side token revoke.
+3. `--delete-files` removes the local copy too, after syncing it. It refuses when
+   something exists only here; see [Live Sync](../live_sync/live_sync.md).
 
 ### Recover a wedged environment
 1. `cinna agent restart-env <agent_ref>` bounces the agent's remote container —

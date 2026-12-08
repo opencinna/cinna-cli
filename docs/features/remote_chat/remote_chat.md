@@ -127,6 +127,9 @@ message itself.
 
 ## Business rules / guardrails
 
+- **Local edits go first.** A message to an agent this machine syncs is sent only
+  after the sync session was resumed and flushed; `--no-sync` skips that. `--attach`
+  and `--show` send nothing and sync nothing. See [Live Sync](../live_sync/live_sync.md).
 - **Account workspace required, fail-loud.** No `.cinna/account.json` up the tree
   ⇒ a clear error; `cinna chat` never falls back to a per-agent token.
 - **Attachments validated before any session opens.** A missing `--file` aborts
