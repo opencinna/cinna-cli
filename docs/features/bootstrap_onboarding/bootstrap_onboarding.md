@@ -17,7 +17,7 @@ mostly about getting them consistent:
 
 - **The agent dir** — the folder holding `.cinna/config.json` (agent id, the CLI
   token, the Mutagen version pin, the git layout) plus the generated guides
-  (`CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, `mutagen.yml`)
+  (`CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`)
   and the live `workspace/`. This is what an editor opens.
 - **The per-user registry** (`~/.cinna/agents.json`) <!-- nocheck --> — one row per
   agent the user has ever synced: `agent_id → {platform_url, cli_token,
@@ -70,7 +70,7 @@ without re-cloning.
 2. `setup` runs a 5-step flow: exchange the setup token → check/install Mutagen at
    the platform-pinned version → download + extract the workspace tarball →
    generate `BUILDING_AGENT.md` / `CLAUDE.md` / `.mcp.json` / `opencode.json` /
-   `.gitignore` → write `mutagen.yml` and start the continuous sync session.
+   `.gitignore` → start the continuous sync session.
 3. The checkout is laid out the **Model-A nested** way (`<slug>/<subdir>/`) so it
    already matches the agent's git repo shape; if the agent is git-versioned the
    CLI auto-runs `git link` here. See

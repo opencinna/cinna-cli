@@ -14,7 +14,7 @@ You are working in the **local development copy** of a Cinna Core agent. The wor
 
 - **Bundle-owned files** (`scripts/`, `docs/`, `webapp/`, `dashboards/`, `knowledge/`, `files/`, `workspace_requirements.txt`, `workspace_system_packages.txt`, `agent_env_setup.sh`) are the agent's *source*. They are snapshotted when a new bundle revision is published. Edits here become the next shipped revision.
 - **`app-data/`** is per-user persistent runtime state (per `(user_id, bundle_id)` volume). **Not** part of bundle revisions. Survives `apply-update` and uninstall/reinstall. Your local copy is your *own* developer install's runtime state.
-- **`credentials/`** is backend-managed. Read-only on your side. Never commit, never read in agent output.
+- **`credentials/`** is backend-managed and exists only in the container; it is not synced. List it with `cinna exec ls credentials`. Never commit, never read in agent output.
 
 Treat the agent like a Python project whose entrypoints are scripts under `scripts/`, whose behavior is driven by prompts under `docs/`, and whose knowledge comes from `knowledge/` + the platform's vector search via the `knowledge_query` MCP tool.
 
@@ -70,11 +70,10 @@ workspace/                      # continuously synced with remote /app/workspace
 │   ├── uploads/                #   runtime user uploads — read-only from scripts' POV
 │   ├── dashboards/             #   component data, written by scripts/schedules (§7b)
 │   └── cache/                  #   disposable caches scripts rebuild on demand
-├── credentials/                # backend-managed; read-only; never log or echo
+├── credentials/                # container only, not synced; backend-managed; never log or echo
 ├── workspace_system_packages.txt  # apt packages installed in the remote env
 ├── workspace_requirements.txt  # Python deps installed in the remote env
 └── agent_env_setup.sh          # post-install steps pip/apt can't express
-mutagen.yml                     # sync rules; customize ignores here
 BUILDING_AGENT.md               # building-mode system prompt from the platform
 CLAUDE.md                       # this file — auto-generated
 .mcp.json / opencode.json       # MCP wiring for AI tools
@@ -200,7 +199,7 @@ Keep shared utilities at the top level. Keep single-purpose scripts that don't b
 
 ## 8. Credentials
 
-- Live entirely on the platform. The CLI surfaces them under `workspace/credentials/` read-only for inspection.
+- Live entirely on the platform. The container has them under `credentials/`; there is no local copy, so a script that needs one runs through `cinna exec`. `cinna exec cat credentials/README.md` shows what is linked, with values redacted.
 - Scripts access them through the runtime's standard credential interface. Never copy a credential into another file in `workspace/`.
 - Never `print`, `log`, or echo a credential value. Never include credential values in returned strings, web responses, or error messages.
 - **Calling another agent's REST API (`agent_api` connections).** From the account root, `cinna agent-api connections "{agent_name}"` lists this agent's connections — yours or shared with the user by their owner (`is_shared`, `owner_email`; usable, never changeable by you): producer, key status (`usable: false` + `unavailable_reason` = the environment gets no working key), scopes, and `sdk_lookup`, the value to pass to `credentials.agent_api_session("<sdk_lookup>")` in a script (the slot when only one connection carries it, else the credential id — copy it from the listing). Its `base_url` / `spec_url` / `improvement_requests_url` are what this environment calls; do not hard-code them (they change), read them from the session or that command. Read the API with `cinna agent-api connections spec "{agent_name}" <connection>` (`<connection>` = credential id, slot or exact name) and note its `info.version`. The listing's scopes are what calls through the connection get: the user's own grant plus the connection's (marked `(connection)`). A call answered 403 "This endpoint requires the '<scope>' scope" lacks that scope: do not work around it — tell the user the producer's owner must add it to the connection (`cinna agent-api connections scopes <producer> <connection-id> --set …`, run by the owner) or grant it to them.

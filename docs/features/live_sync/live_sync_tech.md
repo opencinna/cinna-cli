@@ -13,7 +13,8 @@ logic lives in `src/cinna/`, tests in `tests/`.
 - `src/cinna/mutagen_runtime.py` — detect/install Mutagen and gate startup on the
   platform's version pin.
 - `src/cinna/sync.py` — tarball/zip extraction used **only** for the initial clone
-  (`GET /workspace`); continuous sync is entirely Mutagen.
+  (`GET /workspace`); continuous sync is entirely Mutagen. `skip` is the clone's
+  filter; `improve.py` and `account.py` extract without it.
 - `src/cinna/sync_tui.py` — the Textual TUI attached by `cinna dev` (Sync / Details /
   Conflicts tabs).
 - `src/cinna/main.py` — the `cinna sync` command group, plus `cinna dev` / `cinna
@@ -23,7 +24,10 @@ logic lives in `src/cinna/`, tests in `tests/`.
   `tests/test_sync_ssh_shim.py` (argv parsing, agent-id extraction, ws-url derivation,
   credential resolution precedence), `tests/test_mutagen_runtime.py` (version parse,
   detect, version-pin gating), `tests/test_sync.py` (initial-clone extraction +
-  path-traversal/symlink/size guards).
+  path-traversal/symlink/size guards), `tests/test_sync_migration.py` (ignore flags,
+  clone filter, migration order and every refusal),
+  `tests/test_sync_session_real_mutagen.py` (the same against a real Mutagen with its
+  own daemon and two local folders; skipped when Mutagen is missing).
 
 ## Command surface
 
@@ -48,22 +52,39 @@ child via `--agent`).
 - `session_name(agent_id)` — `cinna-<first 8 hex of agent id>`; one stable session
   per agent.
 - `start(config, workspace_root)` — the foreground owner: upserts the registry,
-  `ensure_daemon_running`, writes `mutagen.yml`, **terminates any same-named session**
-  so there is exactly one owner, then `_create_session`. Used by `cinna dev`.
+  `ensure_daemon_running`, **terminates any same-named session**
+  so there is exactly one owner, then `_create_session`. A session without the ignore
+  list goes through `migrate_session()` instead. Used by `cinna dev`.
 - `ensure_session(config, workspace_root)` — the headless counterpart: same setup but
-  **reuses** an existing session (never terminates), creating one only if missing.
+  **reuses** an existing session, creating one only if missing. It replaces one only
+  through `migrate_session()`.
   Used by `cinna sync push`/`pull` so a scripted builder reuses a live `cinna dev`
   session and leaves a detached one persisting in the daemon.
 - `_create_session(config, workspace_root)` — builds the OpenSSH-style remote URL
   `cinna@cinna-agent-<agent_id>:/app/workspace` <!-- nocheck --> and runs
-  `mutagen sync create --name … --sync-mode=two-way-safe --ignore-vcs`. Retries
+  `mutagen sync create --name … --sync-mode=two-way-safe --ignore-vcs` plus one
+  `--ignore` per `NEVER_SYNC` entry. Retries
   transparently on a stale daemon and on a still-waking env (see guardrails).
 - `flush(config, timeout, workspace_root=None)` — `mutagen sync flush <session>`;
   blocks until the cycle settles. Parked conflicts do **not** fail the flush (they
   surface in the returned status); only a genuine transport/session error raises.
   A stderr in `_RECONNECTABLE_FLUSH_ERRORS` ("not currently able to synchronize",
   "synchronization failed while waiting for flush response") means the session
-  lost its remote: `heal_session()`, then one more flush.
+  lost its remote: `heal_session()`, then one more flush. `strict=True` raises on
+  every non-zero exit.
+- `migrate_session(config)` — refuse a paused or halted session; strict flush (up to
+  three, until `_credentials_fingerprint()` is the same before and after); re-read the
+  session (same identifier, both ends connected, no `lastError`); write the cleanup
+  marker unless `_unsynced_credentials()` names something; terminate by identifier;
+  `_create_session`; `finish_credentials_cleanup()`. Uses the session's own
+  `alpha.path`, not the caller's folder.
+- `finish_credentials_cleanup(config, workspace_root)` — the only place that deletes
+  the local `credentials/`. Needs the marker, a session on this folder, `NEVER_SYNC` on
+  every session of this agent or folder, and an unchanged fingerprint. Also called by
+  `start` / `ensure_session`, which is how an interrupted migration finishes.
+- `clone_can_skip_never_synced(config, workspace_root)` — asked by
+  `src/cinna/bootstrap.py:provision_workspace()` before the clone. See the guardrail
+  below.
 - `reconnect(config, timeout=RECONNECT_TIMEOUT)` — `mutagen sync resume <session>`
   restarts a running session's loop (an immediate reconnect instead of Mutagen's
   backoff), then polls `status()` until `connected`, stopping early on
@@ -159,11 +180,13 @@ child via `--agent`).
 
 ## Config & registry
 
-- `mutagen.yml` (seeded by `src/cinna/sync_session.py:write_mutagen_yml()` from
-  `MUTAGEN_YML_TEMPLATE`) — `mode: two-way-safe`, `permissions.mode: portable`,
-  `ignore.vcs: true`, and a starter ignore list (`__pycache__/`, `node_modules/`,
-  `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/`, `.DS_Store`,
-  `credentials/`), `scan.mode: full`. Never overwritten if it already exists.
+- `src/cinna/sync_session.py:NEVER_SYNC` — the one ignore list, used by the session
+  flags, the clone filter (`never_synced()`) and the migration check
+  (`has_never_sync()`, against `ignore.paths` in the session JSON). `mutagen.yml` is no
+  longer written; existing files are left alone and have no effect.
+- `.cinna/sync/credentials-cleanup.json` — the migration's marker: a fingerprint of
+  names, sizes and mtimes under `workspace/credentials/`, never contents. Removed once
+  the cleanup has decided.
 - `.cinna/config.json` — `mutagen_version` and `last_sync_runtime_check_at` (the
   cached version-pin check), via `src/cinna/config.py:save_config()`.
 - `~/.cinna/agents.json` (runtime state) — written by
@@ -198,6 +221,21 @@ child via `--agent`).
   session; `cinna sync push`/`pull` must not kill a live `cinna dev` session.
   (`tests/test_sync_session.py:test_ensure_session_reuses_existing` /
   `test_ensure_session_creates_when_missing`.)
+- **Never delete a never-synced path locally while a session without the list
+  exists.** The deletion reaches the container. Hence the order in `migrate_session()`,
+  and "no old session found" is never a reason to delete.
+  (`tests/test_sync_migration.py`.)
+- **A filtered clone under an old session is the same deletion.** When such a session
+  is registered on the clone's folder, `clone_can_skip_never_synced()` terminates it if
+  the folder is gone or empty (nothing left to flush), and otherwise makes the clone
+  extract everything. The same when the daemon cannot be asked.
+  (`test_clone_into_a_deleted_folder_ends_the_old_session_first`,
+  `test_clone_extracts_everything_when_an_old_session_may_live`.)
+- **Mutagen lists ten conflicts and counts the rest** in `excludedConflicts`
+  (`excludedScanProblems` / `excludedTransitionProblems` for problems). An empty match
+  in the list is no proof when that count is set.
+- **Tests never reach the real daemon.** `tests/conftest.py:no_real_mutagen_daemon()`
+  points `MUTAGEN_DATA_DIRECTORY` at an impossible path.
 - **Stale-daemon retry.** A daemon started with a broken/old `MUTAGEN_SSH_PATH` fails
   `sync create` with "unable to locate command"; `_create_session` detects the marker,
   bounces the daemon once (`_restart_daemon`), and retries.

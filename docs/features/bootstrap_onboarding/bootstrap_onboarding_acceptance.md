@@ -46,7 +46,7 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
 - **Expected:** the 5 steps print (Authenticating → Mutagen → Cloning → Configuring
   → Starting sync). A `<slug>/<subdir>/` tree exists holding `.cinna/config.json`,
   `workspace/`, `CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`,
-  `mutagen.yml`, `.gitignore`. `cinna status` shows the agent, a `connected`/`watching`
+  `.gitignore`. `cinna status` shows the agent, a `connected`/`watching`
   sync state, and a **valid token**. `~/.cinna/agents.json` has one row for the agent
   with this workspace path.
 - **Watch for:** setup succeeding but writing no registry row; the workspace landing

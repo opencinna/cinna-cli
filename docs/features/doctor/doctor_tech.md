@@ -70,6 +70,7 @@ lives in `src/cinna/`, tests in `tests/`.
 | `zombie_session` | session status `halted-on-root-deletion`, dir intact | `_make_terminate` |
 | `dead_remote` | beta not connected, `lastError`, status `connecting…`, or `error` in status | `_make_terminate` |
 | `orphan_session` | `cinna-*` session with no registry entry | `_make_terminate` |
+| `unscoped_session` | connected session, not halted, `sync_session.has_never_sync()` false | `_make_migrate` — `sync_session.migrate_session` |
 | `token_remint` | expired CLI token, account root present, account token not expired | `_make_remint` |
 | `account_token_expired` | expired CLI token(s) whose account token is itself expired | `None` (report-only; "run `cinna login`") |
 | `token_report` | expired CLI token, standalone (no account root) | `None` (report-only; "run `cinna set-token`") |
@@ -82,6 +83,7 @@ sessions" prompt.
 
 1. **Delete stalled sessions** — `_apply_step(stalled, …)`; one prompt clears all
    `_STALLED_CATEGORIES` findings.
+   Then `_apply_step(unscoped, …)` replaces the `unscoped_session` findings.
 2. **Terminate active sessions** — the live `cinna-*` sessions **not** already
    owned by a finding (`active = live − problem_sessions`); each cleared with
    `sync_session.terminate_named()`.
@@ -137,10 +139,13 @@ agent ends with a fresh token and no dangling session.
   account root; expired-account sub-agents are grouped into one
   `account_token_expired` finding rather than N doomed re-mints.
   (`tests/test_doctor.py:test_expired_account_token_groups_subagents`)
+- **A refused migration is not a terminate** — the finding owns its session, so step 2
+  skips it. (`tests/test_doctor.py:test_unscoped_session_is_migrated_not_terminated`,
+  `test_halted_unscoped_session_is_left_to_the_terminate_steps`)
 - **Re-mint identity guard** — `_make_remint` raises if the minted token's
   `agent_id` differs from the target, never clobbering the wrong workspace.
 - **One session finding per entry** — an intact entry emits at most one of
-  zombie/dead-remote (the `if/elif` chain), and `claimed_sessions` prevents the
+  zombie/dead-remote/unscoped (the `if/elif` chain), and `claimed_sessions` prevents the
   same session reappearing as an orphan.
 - **Stale-folder owns its session** — a missing-folder entry with a lingering
   session is the single `stale_folder` finding (registry removal + terminate),

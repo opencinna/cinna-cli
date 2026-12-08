@@ -61,13 +61,13 @@ not exercise schedules here beyond confirming `cinna agent schedule --help` list
   ```
 - **Expected:** the four provisioning steps print; the workspace lands under
   `agents/<slug>/` with `.cinna/config.json` (a child token), `workspace/`,
-  `mutagen.yml`, `CLAUDE.md`, `.mcp.json`; the final hint shows `cd
+  `CLAUDE.md`, `.mcp.json`; the final hint shows `cd
   agents/<slug>/`, `cinna dev`, and `cinna exec --agent <slug>`. `cinna exec`
   prints `hello-from-env`. A registry entry exists in `~/.cinna/agents.json`. If
   the agent is git-versioned, output also reports `Git-versioned: linked …` (see
   [Git Versioning](../git_versioning/git_versioning.md)).
 - **Watch for:** a workspace that differs from a `cinna setup` one (missing
-  generated files / mutagen.yml); the child token not minted (exec 401s); the git
+  generated files); the child token not minted (exec 401s); the git
   auto-link skipped for a versioned agent.
 
 ### 3. Re-sync of the same agent is refused (no duplicate / re-clone)

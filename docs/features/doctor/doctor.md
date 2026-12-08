@@ -52,6 +52,11 @@ classified:
   status, or any `error`). Terminated — it would otherwise retry forever.
 - **Orphaned session** (`orphan_session`) — a `cinna-*` session with **no**
   registry entry at all. Terminated.
+- **Session without the ignore list** (`unscoped_session`) — a working session created
+  by cinna-cli 0.8.0 or older, which also syncs `credentials/`, `node_modules/` and
+  caches. Replaced as [Live Sync](../live_sync/live_sync.md) describes: flush, new
+  session, then the local `credentials/` copy is removed. The new session keeps
+  running.
 - **Expired token — account re-mint** (`token_remint`) — an expired CLI token on a
   workspace that lives under an account workspace. Re-minted automatically through
   the parent account token (no paste).
@@ -84,6 +89,8 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
    2. **Terminate active sessions?** — clears the healthy leftover sessions; they
       are recreated on the next `cinna dev`, so this just frees the shared daemon.
    3. **Refresh expired tokens?** — re-mints the account-managed expired tokens.
+   Sessions without the ignore list, when there are any, get their own prompt between
+   the first two steps.
 3. Standalone expired tokens are printed at the end as "manual action needed" with
    the exact `cinna set-token <token>` to run per agent.
 4. A summary reports how many fixes were applied and how many sessions terminated.
@@ -106,6 +113,10 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
 - **Default-Yes, but always confirmed (unless `--yes`).** Each of the three steps
   prompts with Yes as the default; declining a step applies nothing for that step
   and says so. `--dry-run` overrides everything and changes nothing.
+- **A session without the ignore list is replaced or left alone.** If it cannot finish
+  its last flush, or the prompt is declined, doctor does not terminate it in the
+  active-session step either. One that is already broken (halted, unreachable) is
+  terminated like any other; its local `credentials/` then stays.
 - **Terminate before re-mint.** Session teardown runs before token re-mint so a
   healed agent ends with a fresh token and no dangling session, ready for the next
   `cinna dev`.
@@ -135,10 +146,11 @@ doctor.run_doctor
       │      ├── sync_session.list_all_sessions (Mutagen daemon)
       │      ├── _probe_token_statuses         (GET /sync-runtime per agent)
       │      └── _probe_account_token          (GET /account/agents, per account root)
-      │            → Findings: stale / zombie / dead / orphan / token_*
+      │            → Findings: stale / zombie / dead / orphan / unscoped / token_*
       │
       └── repair (skipped on --dry-run)
              1. delete stalled  → sync_session.terminate_named + remove_agent_registry
+             –  replace unscoped→ sync_session.migrate_session
              2. terminate active→ sync_session.terminate_named
              3. refresh tokens  → AccountClient.mint_agent_token (POST /account/agents/{id}/mint)
 ```

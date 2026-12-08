@@ -16,7 +16,7 @@ a Python CLI; all logic lives in `src/cinna/`, tests in `tests/`.
 - `src/cinna/account.py` — `cinna login` (device-auth) and the account-status
   fallback `cinna status` uses.
 - `src/cinna/sync_session.py` — `start()` / `stop()` / `status()` / `run_foreground()`
-  and `write_mutagen_yml()` driven by setup / dev / disconnect.
+  driven by setup / dev / disconnect.
 - `src/cinna/main.py` — the Click command surface for every verb below, plus the
   root `CinnaGroup` that maps every failure onto the exit-code contract and the
   `no_input_option()` / `json_option()` decorators.
@@ -98,7 +98,7 @@ package version.
 - `src/cinna/bootstrap.py:provision_workspace()` — the three shared steps
   (`ensure_mutagen_ready` → `download_workspace` + `extract_workspace_tarball` →
   `generate_context_files` / `generate_mcp_json` / `generate_opencode_json` /
-  `generate_gitignore` / `write_mutagen_yml`). Reused by `cinna agent sync`.
+  `generate_gitignore`). Reused by `cinna agent sync`.
 - `src/cinna/bootstrap.py:_maybe_autolink()` — runs `git_versioning.link()` when the
   agent is git-versioned; link failures degrade to a warning (Mutagen-only still works).
 - `src/cinna/bootstrap.py:persist_config()` — `save_config()` + `upsert_agent_registry()`,

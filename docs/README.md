@@ -171,7 +171,7 @@ An open protocol for connecting AI tools to external data/capabilities. The CLI 
          ▼               │ cinna list          │     │ WSS  /sync-stream      │
   ~/my-agent/            │ cinna disconnect    │     │                        │
     workspace/           └───┬────────┬────────┘     │  proxies to the agent  │
-    mutagen.yml              │        │              │  env: /command/stream, │
+                             │        │              │  env: /command/stream, │
                              │ HTTPS  │ WSS          │  /sync/exec            │
                              │ (JWT)  │ (Mutagen)    └──────────┬─────────────┘
   MCP proxy (stdio) ─────────┘        │                         │
@@ -258,10 +258,9 @@ hr-manager-agent/               (clone root — becomes the git working tree onc
       storage/                    long-lived runtime output (DBs, reports, derived data)
       uploads/                    all user-supplied file uploads at runtime
       cache/                      disposable caches
-    credentials/                (backend-managed)
+    credentials/                (backend-managed; container only, not synced)
     workspace_requirements.txt
     workspace_system_packages.txt
-  mutagen.yml                   (sync rules — ignores, scan mode)
   CLAUDE.md                     (auto-generated local dev instructions)
   BUILDING_AGENT.md             (building mode system prompt from platform)
   .mcp.json                     (MCP config for Claude Code)
@@ -469,9 +468,9 @@ The platform exposes `GET /sync-runtime` returning `{"mutagen_version": "…", "
 
 The version, once verified, is cached in `.cinna/config.json` under `mutagen_version` and `last_sync_runtime_check_at`.
 
-### `mutagen.yml`
+### Ignore list
 
-Seeded by `cinna setup` with `mode: two-way-safe`, `ignore.vcs: true`, and a starter ignore list (`__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, etc.). Users can customize freely — the CLI never overwrites an existing file.
+`sync_session.NEVER_SYNC` is passed to `mutagen sync create` as `--ignore` flags, and the initial clone skips the same paths. Mutagen does not read a `mutagen.yml` from the workspace; the CLI wrote one up to 0.8.0 and it had no effect. Sessions from then are replaced on first use — see [Live Sync](./features/live_sync/live_sync.md).
 
 ### Env warmth
 
@@ -568,7 +567,7 @@ The api-proxy is JSON-only and cannot carry a multipart body, and neither the ac
    2. `GET /sync-runtime`, detect local Mutagen, prompt to install if missing/mismatched.
    3. `GET /workspace` (one-shot tarball), extract to `./workspace/`.
    4. `GET /building-context` → write `BUILDING_AGENT.md` + mirror referenced prompt docs; generate `CLAUDE.md`, `.mcp.json`, `opencode.json`, `.gitignore`.
-   5. Write `mutagen.yml` and call `sync_session.start()` — the continuous sync session is live.
+   5. Call `sync_session.start()` — the continuous sync session is live.
 
 ---
 

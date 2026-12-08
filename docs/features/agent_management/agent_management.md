@@ -56,7 +56,7 @@ This doc covers the agent **lifecycle** verbs. The CRON automation subgroup
 ### Attach a local workspace (sync)
 1. `cinna agent sync "<Name>"` resolves the agent, mints a child token, and
    provisions a standard workspace under `agents/<slug>/` (Mutagen check →
-   workspace clone → context/MCP files → `mutagen.yml`). If the agent is
+   workspace clone → context/MCP files). If the agent is
    git-versioned it auto-links the git working tree (see
    [Git Versioning](../git_versioning/git_versioning.md)).
 2. It then **starts the sync session and flushes it once**, while local and

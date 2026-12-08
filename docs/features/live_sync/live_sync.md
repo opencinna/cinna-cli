@@ -21,10 +21,10 @@ bridge:
 - **Mutagen** — a long-lived daemon that watches both ends and propagates changes
   both directions in near-real-time (`two-way-safe` mode). Save a file locally →
   it appears in the container within a sync cycle; the backend regenerates a
-  managed file (prompts, `credentials/`) → it flows back to your disk.
+  managed file (prompts) → it flows back to your disk.
 
 "Dev == prod, not dev ≈ prod": because there is one runtime and Mutagen keeps the
-two file trees identical, what you test locally is exactly what ships.
+two file trees identical (apart from the never-synced list below), what you test locally is exactly what ships.
 
 The transport never uses real SSH. Mutagen expects an SSH-style transport, so the
 CLI ships a tiny shim (`cinna-sync-ssh`) that translates Mutagen's
@@ -132,9 +132,32 @@ authenticate the tunnel and auto-wake a suspended environment.
   (`GET /sync-runtime`); the CLI refuses to start on a mismatched **minor** version
   (a patch-level difference only warns), because wire-protocol bumps can break sync
   silently.
-- **`credentials/` is never synced up.** It is backend-managed and regenerated in the
-  container on every env restart; `mutagen.yml` ignores it (plus `.cinna/`, VCS dirs,
-  caches) so a stale local copy can't conflict on a file you're told never to edit.
+- **Some paths never sync, in either direction.** The workspace's top-level
+  `credentials/` (backend-managed, regenerated in the container on every env
+  restart), and at any depth `node_modules/`, `.venv/`, `.cinna/`, `__pycache__/`,
+  `.mypy_cache/`, `.pytest_cache/` and `.DS_Store`, plus VCS folders. The initial
+  clone leaves the same paths out (except VCS folders). The list is fixed; a
+  `mutagen.yml` in the workspace has no effect. Reach `credentials/` with
+  `cinna exec`.
+- **Deleting a folder can park a conflict.** When the container's copy of the
+  deleted folder still holds an ignored one (typically `__pycache__/`), Mutagen
+  refuses to remove it and reports a conflict on the folder.
+  `cinna sync resolve --prefer local` removes it.
+- **Sessions from before the list are replaced on first use.** Up to cinna-cli
+  0.8.0 the list was never applied. `cinna dev`, `sync push`/`pull` (and every
+  other command that ensures a session) and `cinna doctor` flush such a session,
+  terminate it, create a new one, check the new one has the list, and only then
+  remove the local `workspace/credentials/`. Nothing is deleted in the container.
+  - A session that cannot finish the flush (paused, halted, disconnected) is left
+    exactly as it was and the command fails with the reason.
+  - Open conflicts do not block it; the new session reports them again. The local
+    `credentials/` stays, with a warning, when the container may not have all of
+    it: a conflict or problem inside it, more conflicts than Mutagen lists, or
+    files that changed after the flush.
+  - If the new session cannot be created, `credentials/` stays and the next run
+    finishes the job.
+  - Without an old session to flush there is no proof the container has the same
+    files, so an existing local `credentials/` stays. It no longer syncs.
 - **Transparent recovery.** A stale shared daemon (wrong `MUTAGEN_SSH_PATH`) is
   bounced and retried once; a still-waking environment (WebSocket close `1013`) is
   retried with backoff before a friendly "environment still waking" error.
@@ -177,7 +200,8 @@ cinna sync <verb> ──► sync_session.py ──► mutagen CLI ──► Muta
   mirrors into, so a synced edit is immediately executable; local-wins conflict
   resolution also deletes remote losers through `cinna exec rm`.
 - **Doctor** — `cinna doctor` reconciles the registry against the Mutagen daemon and
-  terminates stalled/orphaned `cinna-*` sessions.
+  terminates stalled/orphaned `cinna-*` sessions; it also replaces sessions that lack
+  the never-synced list.
 - **Account workspace** — every `cinna sync` subcommand takes `--agent <ref>` to
   target a synced child from the account root, like `cinna exec --agent`.
 

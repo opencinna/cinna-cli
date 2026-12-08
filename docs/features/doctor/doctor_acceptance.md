@@ -234,6 +234,18 @@ that's where the subtle fan-out bugs live.
   for active, `Sessions left running.` and the session is untouched.
 - **Watch for:** a declined step still mutating state.
 
+### 13. A session without the ignore list is replaced
+
+- **Goal:** doctor moves a 0.8.0 session onto the ignore list instead of ending it.
+- **Setup:** a **test** agent with a connected session created by cinna-cli 0.8.0.
+- **Steps:** `cinna doctor --dry-run`; `cinna doctor`, accepting only the "Replace …"
+  prompt; `cinna exec --agent <slug> ls credentials`; `cinna doctor --dry-run`.
+- **Expected:** the first report has a "Sessions without the ignore list" table; after
+  the replacement the container's `credentials/` is unchanged and the session is
+  listed as active only.
+- **Watch for:** the session terminated without a replacement; files missing in the
+  container.
+
 ## Cross-cutting invariants (must hold across all scenarios)
 
 - **`cinna-*` only** — no table ever lists, and no fix ever terminates, a session

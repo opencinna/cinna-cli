@@ -46,7 +46,7 @@ This will:
 2. Exchange the setup token for CLI credentials
 3. Verify / prompt-install the required Mutagen version
 4. Clone the workspace (one-shot tarball; Mutagen takes over afterwards)
-5. Generate `CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, `.gitignore`, `mutagen.yml`
+5. Generate `CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, `.gitignore`
 6. Start the continuous sync session
 
 After setup:
@@ -70,7 +70,7 @@ The agent directory name is normalized to lowercase with dashes ("HR Manager Age
 
 ### `cinna set-token <token_or_url>`
 
-Refresh the CLI token on the current workspace without re-cloning. Run this from inside an existing agent directory when the stored token has expired — `cinna set-token` re-exchanges the setup token via `POST /api/cli-setup/{token}` and swaps the result into `.cinna/config.json` and `~/.cinna/agents.json` in place. Workspace files, `mutagen.yml`, and generated context files are left untouched.
+Refresh the CLI token on the current workspace without re-cloning. Run this from inside an existing agent directory when the stored token has expired — `cinna set-token` re-exchanges the setup token via `POST /api/cli-setup/{token}` and swaps the result into `.cinna/config.json` and `~/.cinna/agents.json` in place. Workspace files and generated context files are left untouched.
 
 Accepts the same input forms as `cinna setup` (curl command, URL, or bare token). When only a bare token is given, the platform URL is reused from the workspace's existing `.cinna/config.json` — so you can refresh each agent from inside its own directory even if different agents live on different platforms. The exchanged token must belong to the same agent as the workspace; mismatched agent IDs abort the refresh.
 
@@ -710,7 +710,7 @@ The repair then runs as three ordered, independently-confirmed steps, each defau
 
 ### `cinna disconnect`
 
-Stop sync, remove `.cinna/` config and generated files (`CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, `mutagen.yml`). Workspace files are preserved.
+Stop sync, remove `.cinna/` config and generated files (`CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, and the `mutagen.yml` older versions wrote). Workspace files are preserved.
 
 ### `cinna disconnect-all`
 
@@ -742,10 +742,8 @@ my-agent/
       uploads/            #   all user-supplied file uploads at runtime
                           #   (chat attachments, task attachments, MCP uploads)
       cache/              #   disposable caches
-    credentials/          # Backend-managed; visible read-only on your side
     workspace_requirements.txt
     workspace_system_packages.txt
-  mutagen.yml             # Sync rules (customizable)
   CLAUDE.md               # Local dev instructions for AI tools
   BUILDING_AGENT.md       # Building mode prompt pulled from the platform
   .mcp.json               # MCP config for Claude Code
@@ -762,7 +760,7 @@ my-agent/
   - **`storage/`** — long-lived runtime state (databases, JSON, CSVs, generated reports). Anything the agent must keep across sessions and bundle updates.
   - **`uploads/`** — every user-supplied file at runtime lands here automatically: chat attachments, task attachments, MCP `get_file_upload_url` uploads. Read from this folder, don't write to it from scripts.
   - **`cache/`** — disposable caches the scripts may rebuild on demand.
-- **`credentials/`** is managed by the backend and only readable on your side.
+- **`credentials/`** is managed by the backend and exists only in the container; it is not synced. Scripts read it there through `cinna exec`.
 
 ## Working with AI Coding Tools
 
@@ -775,9 +773,11 @@ claude        # or: opencode
 
 ## Sync & Conflict Resolution
 
-`cinna sync` drives Mutagen in `two-way-safe` mode with VCS-aware ignores (including the backend-managed `credentials/` directory, so it never conflicts on files you're told not to edit). When the same file changes on both sides, Mutagen parks a conflict (it does **not** pick a winner, and does not write `.conflict.*` files in this mode) — list them with `cinna sync conflicts` (add `--diff` to compare the two copies of each), then clear them with `cinna sync resolve --prefer local` (your edits win) or `--prefer remote` (the container's version wins). For a non-interactive flush, `cinna sync push` / `cinna sync pull` settle the session and exit.
+`cinna sync` drives Mutagen in `two-way-safe` mode and ignores VCS folders. When the same file changes on both sides, Mutagen parks a conflict (it does **not** pick a winner, and does not write `.conflict.*` files in this mode) — list them with `cinna sync conflicts` (add `--diff` to compare the two copies of each), then clear them with `cinna sync resolve --prefer local` (your edits win) or `--prefer remote` (the container's version wins). For a non-interactive flush, `cinna sync push` / `cinna sync pull` settle the session and exit.
 
-Large binary files and build artifacts are ignored by default (see `mutagen.yml`). Add your own ignores there if needed.
+These never sync: the top-level `credentials/`, and `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/` and `.DS_Store` anywhere. Everything else does, large files included. The list is fixed; a `mutagen.yml` in the workspace has no effect.
+
+Up to 0.8.0 the list was not applied. The next `cinna dev`, `cinna sync push` / `pull` or `cinna doctor` replaces a session created back then: it syncs one last time, starts a new session, and removes the local `workspace/credentials/` copy. Do not delete that folder yourself while the old session exists: the deletion would reach the container.
 
 ## Development
 

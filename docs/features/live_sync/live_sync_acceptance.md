@@ -195,13 +195,15 @@ session lifecycle, or resolution — that's where the subtle bugs live.
   difference instead just warns and proceeds.
 - **Watch for:** a minor mismatch slipping through; a patch difference hard-blocking.
 
-### 14. `credentials/` never syncs up from local
+### 14. `credentials/` syncs in neither direction
 
-- **Goal:** the backend-managed credentials dir is ignore-listed.
-- **Steps:** confirm `mutagen.yml` ignores `credentials/`; create a junk file under
-  `workspace/credentials/` locally and `cinna sync push`.
+- **Goal:** the backend-managed credentials dir is ignored by the live session.
+- **Steps:** `mutagen sync list --long` shows `/credentials/` under the session's
+  ignores; create a junk file under `workspace/credentials/` locally and
+  `cinna sync push`.
 - **Expected:** the junk file does NOT appear in the container; `cinna exec ls
-  /app/workspace/credentials` shows only the backend-managed content.
+  /app/workspace/credentials` shows only the backend-managed content, and none of it
+  appears locally.
 - **Watch for:** the local file syncing up and clobbering managed credentials; a
   conflict on a credentials file the user was told never to edit.
 
@@ -271,6 +273,23 @@ session lifecycle, or resolution — that's where the subtle bugs live.
   backoff), and an expired child token turning every reconnect into
   `server rejected WebSocket connection: HTTP 403`. The flush now re-mints that
   token in an account workspace.
+
+### 18. A session from 0.8.0 is replaced without loss
+
+- **Goal:** the first run after the update stops `credentials/` syncing and deletes
+  nothing in the container.
+- **Setup:** a **test** agent whose session was created by cinna-cli 0.8.0
+  (`mutagen sync list --long` shows no ignores) and whose local
+  `workspace/credentials/` has files. Note `cinna exec ls credentials`.
+- **Steps:** `cinna sync push --agent <slug>`; `cinna exec --agent <slug> ls
+  credentials`; `mutagen sync list --long`. Then repeat the setup, suspend the
+  network, and push again.
+- **Expected:** "Replacing the sync session…", then "Removed the local copy …"; the
+  container's listing is unchanged; the session lists the ignores. Offline: the push
+  fails with "Nothing was changed", and the old session and local folder are still
+  there.
+- **Watch for:** any file missing from the container's `credentials/`; the local
+  folder removed although the flush failed; a second replacement on the next push.
 
 ## Cross-cutting invariants (must hold across all scenarios)
 

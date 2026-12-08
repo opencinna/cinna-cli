@@ -90,30 +90,23 @@ rm -rf /tmp/c-a /tmp/c-b
 
 ---
 
-## 5. `mutagen.yml` and ignore semantics
+## 5. Ignore semantics
 
-**What we rely on:** the per-workspace `mutagen.yml` written by `cinna sync` configures sync mode, scan mode, and ignore patterns. Mutagen reads it from the workspace root at session creation.
+**What we rely on:** ignores are fixed at `mutagen sync create` time, from `--ignore` flags. `mutagen sync create` does **not** read a `mutagen.yml` from the working directory or the sync root (only the global `~/.mutagen.yml`, or a file named with `--configuration-file`). cinna-cli up to 0.8.0 wrote one and relied on it, so its list was never applied.
 
-**Currently written** (`src/cinna/sync_session.py:MUTAGEN_YML_TEMPLATE`):
-```yaml
-sync:
-  defaults:
-    mode: two-way-safe
-    permissions:
-      mode: portable
-    ignore:
-      vcs: true
-      paths:
-        - __pycache__/
-        - node_modules/
-        - .venv/
-        - .cinna/
-        - .mypy_cache/
-        - .pytest_cache/
-        - .DS_Store
-    scan:
-      mode: full
-```
+**Currently passed** (`src/cinna/sync_session.py:NEVER_SYNC`): `/credentials/`, `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/`, `.DS_Store`, plus `--ignore-vcs` and `--sync-mode=two-way-safe`. Everything else is Mutagen's default.
+
+**Pattern rules:** a leading `/` anchors to the sync root, a trailing `/` matches directories only (not a symlink to one), and a bare name matches at any depth.
+
+**Reading them back:** `ignore.paths` in `mutagen sync list --template '{{json .}}'`. The key is absent when the session has no ignore patterns.
+
+**Verified on 0.18.1:**
+- An existing session's ignores cannot be changed; it has to be terminated and recreated. Terminating deletes nothing on either side.
+- Deleting an ignored folder on one side does not reach the other. Under a session without the ignore, it does.
+- Deleting a folder whose other copy still contains an ignored folder (`pkg/` with a remote `pkg/__pycache__/`) does not delete that copy: `pkg` becomes a conflict.
+- `sync flush` on a paused session exits 1 ("session is paused"); with open conflicts it exits 0.
+
+**Reproduce:** `uv run pytest tests/test_sync_session_real_mutagen.py`.
 
 **Available sync modes** (`mutagen sync create --help`):
 - `two-way-safe` (cinna default) — both sides authoritative, conflicts halt
@@ -121,7 +114,7 @@ sync:
 - `one-way-safe` — alpha authoritative, beta cannot diverge
 - `one-way-replica` — alpha mirrored to beta exactly, beta overwritten
 
-**Available scan modes**: `full` (cinna default) and `accelerated`. `accelerated` uses filesystem watches and short-circuits unchanged directories; `full` is slower but more accurate for cases where watches misbehave (network filesystems, container bind mounts).
+**Available scan modes**: `full` and `accelerated` (Mutagen's default, and what cinna sessions use). `accelerated` uses filesystem watches and short-circuits unchanged directories; `full` is slower but more accurate for cases where watches misbehave (network filesystems, container bind mounts).
 
 ---
 
@@ -147,6 +140,8 @@ sync:
 ```
 
 Some conflict kinds (directory/file disagreement, asymmetric delete) only populate `root`; the per-side change arrays may be empty.
+
+The array holds at most 10 conflicts; `excludedConflicts` counts the rest (verified on 0.18.1 with 15).
 
 **Reproduce:**
 ```bash
