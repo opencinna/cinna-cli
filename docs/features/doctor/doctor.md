@@ -112,7 +112,9 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
 
 - **Idle paused sessions are left alone.** They cost nothing and the next command
   resumes them. Ending one would turn edits that wait for it into conflicts. A paused
-  session from 0.8.0 or older is still offered for termination.
+  session from 0.8.0 or older is replaced like a running one. If it cannot be resumed
+  safely (a local deletion would reach the container) or replaced, doctor ends it:
+  that deletes nothing, but edits made while it was paused may show as conflicts.
 - **`cinna-*` scope only.** The daemon is shared; doctor never reports or
   terminates a session whose name doesn't start with `cinna-`. Another tool's
   sessions are invisible to it.

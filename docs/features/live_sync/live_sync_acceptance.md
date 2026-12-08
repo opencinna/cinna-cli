@@ -288,6 +288,9 @@ session lifecycle, or resolution — that's where the subtle bugs live.
   container's listing is unchanged; the session lists the ignores. Offline: the push
   fails with "Nothing was changed", and the old session and local folder are still
   there.
+  Once more with `cinna sync stop <identifier>` and an edit before the push: the edit
+  arrives without a conflict. With the local `credentials/` deleted as well, the push
+  refuses and the container keeps its files.
 - **Watch for:** any file missing from the container's `credentials/`; the local
   folder removed although the flush failed; a second replacement on the next push.
 
@@ -300,6 +303,7 @@ session lifecycle, or resolution — that's where the subtle bugs live.
   the web UI, wait a minute, and check its state there.
 - **Expected:** the session is `paused`; exec prints the new output with no conflict;
   the suspended environment stays suspended until the next command.
+  After `kill -9` of an open `cinna dev`, the session also pauses, one timeout later.
 - **Watch for:** the environment waking by itself; exec running the old file; a conflict
   on the edited file; an open, idle `cinna dev` being closed.
 
@@ -331,7 +335,8 @@ session lifecycle, or resolution — that's where the subtle bugs live.
 
 - **Steps:** `cinna agent free-space <slug> --json`, then edit a file and
   `cinna agent unsync <slug> --delete-files --yes --json`.
-- **Expected:** files that exist only locally are listed under `kept`; the edit reaches
+- **Expected:** files that exist only locally, and logs edited locally after `logs/` left
+  live sync, are listed under `kept`; old logs the agent kept writing to go; the edit reaches
   the container before the local folder goes; the container's file list is unchanged
   otherwise. With an open conflict: exit 1, `unsynced_changes`, nothing deleted.
 

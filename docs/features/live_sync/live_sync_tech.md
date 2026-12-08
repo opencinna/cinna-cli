@@ -16,6 +16,8 @@ logic lives in `src/cinna/`, tests in `tests/`.
 - `src/cinna/sync_files.py` — `ls` / `get` / `put`, the scope editor, `free-space`, the
   checks behind `unsync --delete-files`.
 - `src/cinna/sync_overview.py` — `sync sessions` / `stop`, `account synced-agents`.
+- `src/cinna/mutagen_files.py` — reads Mutagen's session and archive files (protobuf,
+  0.18): `has_old_session()`, `archive()`, `missing_locally()`.
 - `src/cinna/mutagen_names.py` — binary, data directory, session name, saved-session
   lookup; import-light for the shim and the polled command.
 - `src/cinna/mutagen_runtime.py` — detect/install Mutagen and gate startup on the
@@ -102,12 +104,19 @@ child via `--agent`).
   lost its remote: `heal_session()`, then one more flush. `strict=True` raises on
   every non-zero exit.
 - `migrate_session(config)` — replaces a session whose ignore list or `cinna-scope`
-  label is out of date. Refuse a paused or halted session; strict flush (up to
+  label is out of date. Refuse a halted session; resume a paused one unless
+  `_why_not_resume()` objects, and pause it again if the flush fails; strict flush (up to
   three, until `credentials_fingerprint()` is the same before and after); re-read the
   session (same identifier, both ends connected, no `lastError`); write the cleanup
   marker unless `_unsynced_credentials()` names something; terminate by identifier;
   `_create_session`; `finish_credentials_cleanup()`. Uses the session's own
   `alpha.path`, not the caller's folder.
+- `_why_not_resume(session)` — compares the session's archive (what both sides last had)
+  with the local folder. Checked by `_resume()` and `reconnect()` for paused sessions.
+  Without a `cinna-root` label the folder's creation date decides whether it was
+  replaced; on Linux, which has none, more than half of the files missing does.
+- `_record_synced_copies()` — before a replacement ends the old session, saves the
+  archive's SHA-1 of every file that leaves live sync. `sync_files._why_keep()` reads it.
 - `finish_credentials_cleanup(config, workspace_root)` — the only place that deletes
   the local `credentials/` during a migration. Needs the marker, a session on this folder, nothing from
   `sessions_carrying_credentials()`, an unchanged fingerprint, and no git-tracked file. Also called by
@@ -195,6 +204,11 @@ child via `--agent`).
   cross-agent leakage.
 - `_pause_and_wait()` — on close `4408` / `4409`, start a detached
   `mutagen sync pause` and keep the pipes open until it lands (10 s at most).
+- `_dev_is_gone()` — a foreground tunnel checks every 30 s and ends itself when the
+  `cinna dev` marker is gone, no data passed for 30 s, no command holds the session
+  lock, and Mutagen is `watching`. Mutagen then reconnects as background.
+- `_sync_headers()` — leaves out `pause` while `has_old_session()` finds a session
+  without the never-synced list.
 - `_run(ws_url, token, preamble, agent_id)` — connect with `Authorization: Bearer
   <token>`, `X-Cinna-Sync-Caps: pause` and `X-Cinna-Sync-Mode`,
   send `{"remote_command": [...]}` as the first frame, then pump stdin→WS and
@@ -217,6 +231,7 @@ child via `--agent`).
   flags, core's `exclude=` and the extract filter. `NEVER_SYNC` comes last, so no
   re-include can win over it; `has_never_sync()` checks that order in the session JSON.
 - `.cinna/sync/held-back.json` — the size guard's last verdict.
+- `.cinna/sync/synced-copies.json` — `{path: SHA-1}` of files that left live sync.
 - `~/.cinna/sync/` — per agent: `.lock`, `.dev` (the marker) and `.json`
   (`last_sync_at`).
 - The old list: `mutagen.yml` is no
@@ -263,6 +278,10 @@ child via `--agent`).
   checks miss a folder that was recreated with a few subfolders.
 - **A half-done replacement leaves `~/.cinna/sync/<agent>.wanted`**, so that `exec` does
   not read "no session" as "nothing to sync".
+- **`cinna dev` drops its marker under the session lock** and holds that lock until the
+  session has ended. Otherwise the tunnel could end itself during the last flush.
+- **File dates do not prove an old copy.** The agent keeps writing its logs, so the
+  container's file is newer than a local edit too. Only the recorded content counts.
 - **Strip `MUTAGEN_PROMPTER` before running mutagen from the shim.** Mutagen sets it
   for its ssh child, and a `mutagen` that inherits it acts as a password prompter.
 - **The shim must not exit before the pause lands**, or Mutagen reconnects first. A

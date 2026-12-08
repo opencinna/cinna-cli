@@ -84,7 +84,8 @@ authenticate the tunnel and auto-wake a suspended environment.
    `cinna chat`, `cinna dashboards` read or `cinna dev` wakes the container, resumes
    and flushes. The pause keeps the sync history, so they arrive as plain changes.
 3. An open `cinna dev` is not closed for being idle. If its container is suspended,
-   it shows Paused; `r` wakes the container and resumes.
+   it shows Paused; `r` wakes the container and resumes. If `cinna dev` is killed, its
+   session counts as a background one after 30 to 60 quiet seconds, so it can go idle.
 4. `cinna sync sessions` lists every Mutagen session on the machine, and
    `cinna sync stop <identifier>` pauses one. Listing never starts the Mutagen daemon.
 
@@ -205,9 +206,12 @@ authenticate the tunnel and auto-wake a suspended environment.
     the next pause. If it grew while paused, the old session finishes syncing it once
     before it is held back, because only a completed sync keeps your other edits free
     of false conflicts.
-- **Cleanup deletes only what the container has.** `free-space` removes a local file
-  when the container has the same content or a newer version, no session covers the
-  path, and git does not track it. `unsync --delete-files` refuses with
+- **Cleanup deletes only what the container has or had.** `free-space` removes a local
+  file when the container has the same content, no session covers the path, and git
+  does not track it. A file that differs goes only if it is still exactly what both
+  sides had when its folder left live sync, such as an old log the agent kept writing
+  to. Without a record of that it is kept and listed; a folder that stopped syncing
+  while no session existed has none. `unsync --delete-files` applies the same rule and refuses with
   `unsynced_changes` on a failed flush, a conflict, a file that exists only here,
   unpushed commits or a nested git repository, and refuses while `cinna dev` is open.
 - **One command at a time per agent.** Commands that create, resume or replace a
@@ -215,7 +219,8 @@ authenticate the tunnel and auto-wake a suspended environment.
 - **Older servers.** No idle pause; the tunnel wakes the container as before. The
   first clone downloads everything and filters on extract, with the same result.
   `ls` / `get` / `put` say "needs a newer server", and the size guard is skipped with
-  a warning. A container with an older core needs `cinna agent rebuild-env`.
+  a warning. A container with an older core needs `cinna agent rebuild-env`, which the
+  warning names. `sync scope` works with both.
 - **Known limit: local changes to ignored files keep a session open on a Mac.**
   Mutagen's macOS watcher starts a small sync cycle for every file event, ignored or
   not. Changes to ignored files in the container cause no traffic.
@@ -235,8 +240,15 @@ authenticate the tunnel and auto-wake a suspended environment.
   other command that ensures a session) and `cinna doctor` flush such a session,
   terminate it, create a new one, check the new one has the list, and only then
   remove the local `workspace/credentials/`. Nothing is deleted in the container.
-  - A session from then that cannot finish the flush (paused, halted, disconnected) is left
-    exactly as it was and the command fails with the reason.
+  - A session from then that cannot finish the flush (halted, disconnected) is left
+    as it was and the command fails with the reason.
+  - The platform never pauses such a session for being idle. One paused by
+    `cinna sync stop` or by hand is resumed, flushed and replaced, so edits made
+    meanwhile arrive as plain changes. It is not resumed when something it syncs but
+    the current scope does not (`credentials/`, or `app-data/` for a 0.8.1 session)
+    was deleted locally since, when `workspace/` was replaced, or when its history
+    cannot be read: the container would lose files. The command then says why.
+    Put the files back, or let `cinna doctor` end the session.
   - Open conflicts do not block it; the new session reports them again. The local
     `credentials/` stays, with a warning, when the container may not have all of
     it: a conflict or problem inside it, more conflicts than Mutagen lists, or
