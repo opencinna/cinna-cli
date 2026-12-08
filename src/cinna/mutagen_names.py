@@ -49,3 +49,13 @@ def has_saved_session(agent_id: str) -> bool:
         except OSError:
             return True
     return False
+
+
+def any_saved_session() -> bool:
+    """Whether Mutagen has any session on disk. Unknown counts as yes."""
+    try:
+        return any((data_directory() / "sessions").iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True

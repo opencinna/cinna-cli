@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -299,8 +300,11 @@ def _only_credentials(subdir: str | None) -> list[str]:
 
 
 def _but_credentials(subdir: str | None) -> list[str]:
+    """The agent without ``credentials/``, and without ``fetched/`` (one-time copies
+    from ``cinna sync get``)."""
     return [
         f":(literal){subdir}" if subdir else ".",
+        f":(exclude,literal){_prefix(subdir)}fetched",
         *(f":(exclude,icase,literal){p}" for p in _credentials_paths(subdir)),
     ]
 
@@ -404,6 +408,73 @@ def tracked_under(folder: Path) -> list[str] | None:
     return sorted(set(tracked))
 
 
+def _tracks_credentials(
+    clone: Path, subdir: str | None, url: str, ref: str, auth: RemoteAuth | None
+) -> bool:
+    """Whether the repository has files in ``credentials/``, here or on the remote.
+
+    The remote is read through a throwaway repository: nothing here changes.
+    """
+    only = _only_credentials(subdir)
+    if is_linked(clone) and _names(run_git(["ls-files", "-z", "--", *only], clone), "git ls-files"):
+        return True
+    wanted = {p.casefold() + "/" for p in _credentials_paths(subdir)}
+    with tempfile.TemporaryDirectory(prefix="cinna-git-") as tmp:
+        bare = Path(tmp)
+        _git_or_raise(["init", "-q", "--bare"], bare, "git init")
+        fetch = run_git(["fetch", "-q", "--depth=1", url, ref], bare, auth=auth)
+        if fetch.returncode != 0:
+            detail = (fetch.stderr or "").strip()
+            raise click.ClickException(
+                f"git fetch failed:\n{detail}{auth_failure_hint(detail) if auth else ''}"
+            )
+        names = _names(
+            run_git(["ls-tree", "-r", "-z", "--name-only", "FETCH_HEAD"], bare), "git ls-tree"
+        )
+    return any(n.casefold().startswith(w) for n in names for w in wanted)
+
+
+def refuse_while_old_session(
+    config: CinnaConfig,
+    workspace_root: Path,
+    subdir: str | None,
+    url: str,
+    ref: str,
+    auth: RemoteAuth | None,
+) -> None:
+    """Stop before git writes or deletes tracked ``credentials/`` files that a sync
+    session would carry into the container.
+
+    Sessions from cinna-cli 0.8.0 and older do, paused and halted ones included.
+    When the Mutagen daemon does not answer, only a repository with such files is
+    refused. Without Mutagen, or without any saved session, nothing is.
+    """
+    from cinna import sync_session
+    from cinna.mutagen_names import any_saved_session, mutagen_binary
+
+    if shutil.which(mutagen_binary()) is None or not any_saved_session():
+        return
+    folder = workspace_root / "workspace" / "credentials"
+    sessions = sync_session.query_sessions(config)
+    if sessions is None:
+        if _tracks_credentials(clone_root(config, workspace_root), subdir, url, ref, auth):
+            raise click.ClickException(
+                "This repository tracks files in credentials/, and the Mutagen daemon "
+                "did not answer, so an old sync session could carry them into the "
+                "container. Nothing was changed. Run 'cinna doctor', then try again."
+            )
+        return
+    carriers = sync_session.sessions_carrying_credentials(config, folder, sessions)
+    if carriers:
+        names = ", ".join(s.get("name") or s.get("identifier", "?") for s in carriers)
+        raise click.ClickException(
+            f"An old sync session ({names}) still syncs credentials/, so git changes "
+            "there would reach the container. Nothing was changed. Run 'cinna sync "
+            "push' to replace it, or 'cinna doctor' if it is paused or stuck, then "
+            "try again."
+        )
+
+
 # ── Linking ───────────────────────────────────────────────────────────────
 
 
@@ -480,6 +551,17 @@ def link(
             "out as a git working tree.\nRun 'cinna disconnect' here and re-sync "
             "(cinna setup / cinna agent sync) to get git support."
         )
+
+    if coords.is_cinna:
+        require_token_capable_git()
+    refuse_while_old_session(
+        config,
+        workspace_root,
+        coords.subdir or None,
+        coords.repo_url,
+        coords.effective_ref,
+        agent_remote_auth(config, workspace_root, coords.repo_url) if coords.is_cinna else None,
+    )
 
     clone = clone_root(config, workspace_root)
     clone.mkdir(parents=True, exist_ok=True)
@@ -672,7 +754,7 @@ def _write_local_excludes(
     Rewrites cinna's managed block on every call so upgrades take effect.
     """
     agent_root = re.sub(r"([\\*?\[\] ])", r"\\\1", _prefix(subdir))
-    patterns = [*_LOCAL_EXCLUDES, f"/{agent_root}credentials"]
+    patterns = [*_LOCAL_EXCLUDES, f"/{agent_root}credentials", f"/{agent_root}fetched/"]
     if workspace_root is not None:
         try:
             from cinna.context import list_synced_prompt_refs
@@ -786,6 +868,8 @@ def pull(config: CinnaConfig, workspace_root: Path) -> None:
     """
     clone, subdir, ref = _require_linked(config, workspace_root)
     auth = _layout_auth(config, workspace_root)
+    url = (run_git(["remote", "get-url", "origin"], clone).stdout or "").strip()
+    refuse_while_old_session(config, workspace_root, subdir, url, ref, auth)
     changed = _names(
         run_git(["diff", "--name-only", "-z", "--", *_only_credentials(subdir)], clone),
         "git diff",

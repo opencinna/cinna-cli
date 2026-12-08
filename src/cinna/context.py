@@ -384,6 +384,7 @@ AGENT_DESIGN_PATTERNS.md
 .mcp.json
 opencode.json
 cinna.log
+fetched/
 workspace/credentials/
 workspace/app-data/
 workspace/__pycache__/

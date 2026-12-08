@@ -683,3 +683,88 @@ def test_tracked_under(creds_repo, tmp_path):
     (tmp_path / "broken" / "credentials").mkdir(parents=True)
     (tmp_path / "broken" / ".git").write_text("gitdir: /nowhere")
     assert gv.tracked_under(tmp_path / "broken" / "credentials") is None
+
+
+# ── no pull or link while an old session could carry credentials/ ──────────
+
+
+def _old_session_case(case, config, ws_root, tmp_path, monkeypatch):
+    from cinna import sync_session
+    from cinna.sync_scope import Scope
+
+    data = tmp_path / "mutagen-data"
+    (data / "sessions").mkdir(parents=True)
+    if case != "no session":
+        (data / "sessions" / "sync_1").write_bytes(b"x")
+    monkeypatch.setenv("MUTAGEN_DATA_DIRECTORY", str(data))
+    monkeypatch.setattr(
+        "cinna.mutagen_names.mutagen_binary", lambda: "no-such-binary" if case == "no mutagen" else "git"
+    )
+    session = {
+        "name": sync_session.session_name(config.agent_id),
+        "paused": case == "paused old",
+        "alpha": {"path": str(ws_root / "workspace")},
+        "ignore": {"paths": Scope({"app-data/m": "auto"}).patterns} if case == "scoped" else {},
+    }
+    answer = None if case in ("no daemon", "no mutagen") else [session]
+    monkeypatch.setattr(sync_session, "query_sessions", lambda _c: answer)
+
+
+@pytest.mark.parametrize("verb", ["pull", "link"])
+@pytest.mark.parametrize("case, refused", [
+    ("old", True), ("paused old", True), ("scoped", False), ("no session", False),
+    ("no daemon", True), ("no mutagen", False),
+])
+def test_old_session_blocks_pull_and_link(
+    verb, case, refused, creds_repo, sample_config, tmp_path, monkeypatch
+):
+    """The repository of ``creds_repo`` tracks files in credentials/."""
+    config, (clone, ws_root, _base) = sample_config, creds_repo
+    if verb == "link" and not refused and "[" in (config.git.subdir or ""):
+        pytest.skip("link does not support such a subdir")
+    _old_session_case(case, config, ws_root, tmp_path, monkeypatch)
+    coords = gv.GitCoordinates(
+        vcs_enabled=True, repo_url=str(tmp_path / "remote.git"), subdir=config.git.subdir, ref="main"
+    )
+    before = subprocess.run(["git", "status", "--porcelain"], cwd=clone, capture_output=True).stdout
+
+    def act():
+        if verb == "pull":
+            gv.pull(config, ws_root)
+        else:
+            gv.link(config, Mock(), ws_root, coords)
+
+    if refused:
+        with pytest.raises(Exception, match="Nothing was changed.*cinna"):
+            act()
+        assert before == subprocess.run(
+            ["git", "status", "--porcelain"], cwd=clone, capture_output=True
+        ).stdout
+    else:
+        act()
+
+
+def test_no_daemon_does_not_block_a_repo_without_credentials(
+    git_env, tmp_path, sample_config, monkeypatch
+):
+    remote = _make_remote(tmp_path, "hr-bot")
+    _clone, ws_root = _make_local_agent(tmp_path, "hr-bot", sample_config)
+    _old_session_case("no daemon", sample_config, ws_root, tmp_path, monkeypatch)
+    coords = gv.GitCoordinates(vcs_enabled=True, repo_url=str(remote), subdir="hr-bot", ref="main")
+    gv.link(sample_config, Mock(), ws_root, coords)
+    gv.commit(sample_config, ws_root, "edits")
+    gv.pull(sample_config, ws_root)
+
+
+def test_fetched_is_never_committed(git_env, tmp_path, sample_config):
+    remote = _make_remote(tmp_path, "hr-bot")
+    clone, ws_root = _make_local_agent(tmp_path, "hr-bot", sample_config)
+    coords = gv.GitCoordinates(vcs_enabled=True, repo_url=str(remote), subdir="hr-bot", ref="main")
+    gv.link(sample_config, Mock(), ws_root, coords)
+    gv.commit(sample_config, ws_root, "edits")
+    (clone / ".git/info/exclude").write_text("")  # a clone linked by an older CLI
+    (ws_root / "fetched").mkdir()
+    (ws_root / "fetched" / "log").write_text("x")
+    gv.commit(sample_config, ws_root, "again")
+    tracked = subprocess.run(["git", "ls-files"], cwd=clone, capture_output=True, text=True).stdout
+    assert "fetched" not in tracked
