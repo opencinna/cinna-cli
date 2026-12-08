@@ -3,10 +3,9 @@
 from unittest.mock import MagicMock, patch
 
 from cinna.sync_session import (
-    MUTAGEN_YML_TEMPLATE,
+    NEVER_SYNC,
     list_conflicts,
     session_name,
-    write_mutagen_yml,
     _to_status,
 )
 
@@ -16,26 +15,6 @@ def test_session_name_is_stable(sample_config):
     name_b = session_name(sample_config.agent_id)
     assert name_a == name_b
     assert name_a.startswith("cinna-")
-
-
-def test_write_mutagen_yml_new(tmp_path):
-    path = write_mutagen_yml(tmp_path)
-    assert path.exists()
-    assert path.read_text() == MUTAGEN_YML_TEMPLATE
-
-
-def test_write_mutagen_yml_preserves_existing(tmp_path):
-    path = tmp_path / "mutagen.yml"
-    path.write_text("# custom\n")
-    write_mutagen_yml(tmp_path)
-    assert path.read_text() == "# custom\n"
-
-
-def test_write_mutagen_yml_overwrite(tmp_path):
-    path = tmp_path / "mutagen.yml"
-    path.write_text("# custom\n")
-    write_mutagen_yml(tmp_path, overwrite=True)
-    assert path.read_text() == MUTAGEN_YML_TEMPLATE
 
 
 def test_to_status_connected(sample_config):
@@ -570,34 +549,38 @@ def test_flush_blocks_and_returns_status(mock_find, mock_run, sample_config):
 
 
 @patch("cinna.sync_session._create_session")
-@patch("cinna.sync_session.write_mutagen_yml")
 @patch("cinna.sync_session.ensure_daemon_running")
 @patch("cinna.sync_session.upsert_agent_registry")
-@patch("cinna.sync_session._find_session")
+@patch("cinna.sync_session._list_sessions")
 def test_ensure_session_reuses_existing(
-    mock_find, mock_upsert, mock_daemon, mock_write, mock_create, sample_config, tmp_path
+    mock_find, mock_upsert, mock_daemon, mock_create, sample_config, tmp_path
 ):
     """ensure_session reuses a live session and does NOT terminate/recreate it."""
     from cinna.sync_session import ensure_session
 
-    mock_find.return_value = _watching()
+    mock_find.return_value = [
+        {
+            **_watching(),
+            "name": session_name(sample_config.agent_id),
+            "ignore": {"paths": list(NEVER_SYNC)},
+        }
+    ]
     ensure_session(sample_config, tmp_path)
     mock_create.assert_not_called()
 
 
 @patch("cinna.sync_session.status")
 @patch("cinna.sync_session._create_session")
-@patch("cinna.sync_session.write_mutagen_yml")
 @patch("cinna.sync_session.ensure_daemon_running")
 @patch("cinna.sync_session.upsert_agent_registry")
-@patch("cinna.sync_session._find_session")
+@patch("cinna.sync_session._list_sessions")
 def test_ensure_session_creates_when_missing(
-    mock_find, mock_upsert, mock_daemon, mock_write, mock_create, mock_status,
+    mock_find, mock_upsert, mock_daemon, mock_create, mock_status,
     sample_config, tmp_path
 ):
     from cinna.sync_session import ensure_session
 
-    mock_find.return_value = None
+    mock_find.return_value = []
     ensure_session(sample_config, tmp_path)
     mock_create.assert_called_once()
 

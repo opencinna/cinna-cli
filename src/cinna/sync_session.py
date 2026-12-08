@@ -5,16 +5,18 @@ continuously syncs `./workspace` against the remote agent env via the
 `cinna-sync-ssh` shim.
 """
 
+import hashlib
 import json
 import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import click
 
@@ -31,30 +33,34 @@ from cinna.mutagen_runtime import mutagen_binary
 logger = logging.getLogger("cinna.sync_session")
 
 
-MUTAGEN_YML_TEMPLATE = """\
-sync:
-  defaults:
-    mode: two-way-safe
-    permissions:
-      mode: portable
-    ignore:
-      vcs: true
-      paths:
-        - __pycache__/
-        - node_modules/
-        - .venv/
-        - .cinna/
-        - .mypy_cache/
-        - .pytest_cache/
-        - .DS_Store
-        # Backend-managed, regenerated remotely on every env (re)start. A stale
-        # local copy would otherwise conflict on a file the user is told never
-        # to edit. The container holds the authoritative copy; read it with
-        # `cinna exec cat credentials/credentials.json` rather than syncing it.
-        - credentials/
-    scan:
-      mode: full
-"""
+# Never synced, whatever the agent. Passed as ``--ignore`` flags at session
+# creation: Mutagen does not read a ``mutagen.yml`` from the working directory
+# (docs/mutagen_capabilities.md §5). A leading slash means the workspace root
+# only, a trailing one directories only.
+NEVER_SYNC = (
+    # Backend-managed, regenerated remotely on every env (re)start. Read it with
+    # `cinna exec` rather than syncing it.
+    "/credentials/",
+    "__pycache__/",
+    "node_modules/",
+    ".venv/",
+    ".cinna/",
+    ".mypy_cache/",
+    ".pytest_cache/",
+    ".DS_Store",
+)
+
+
+def never_synced(path: str, is_dir: bool) -> bool:
+    """Whether ``path`` (relative to ``workspace/``) falls under ``NEVER_SYNC``."""
+    parts = PurePosixPath(path).parts
+    for pattern in NEVER_SYNC:
+        name = pattern.strip("/")
+        for i, part in enumerate(parts[:1] if pattern.startswith("/") else parts):
+            directory = is_dir or i < len(parts) - 1
+            if part == name and (directory or not pattern.endswith("/")):
+                return True
+    return False
 
 
 @dataclass
@@ -76,20 +82,6 @@ def session_name(agent_id: str) -> str:
     """Stable session label — one Mutagen session per agent."""
     short = agent_id.replace("-", "")[:8]
     return f"cinna-{short}"
-
-
-def mutagen_yml_path(workspace_root: Path) -> Path:
-    return workspace_root / "mutagen.yml"
-
-
-def write_mutagen_yml(workspace_root: Path, overwrite: bool = False) -> Path:
-    """Seed a default mutagen.yml if one is not already present."""
-    path = mutagen_yml_path(workspace_root)
-    if path.exists() and not overwrite:
-        return path
-    path.write_text(MUTAGEN_YML_TEMPLATE)
-    logger.info("Wrote %s", path)
-    return path
 
 
 MUTAGEN_SSH_DIR = GLOBAL_STATE_DIR / "mutagen-ssh"
@@ -251,12 +243,18 @@ def _list_sessions(config: CinnaConfig) -> list[dict]:
     return []
 
 
-def _find_session(config: CinnaConfig) -> dict | None:
+def _named_sessions(config: CinnaConfig) -> list[dict]:
+    """This agent's sessions. Normally one; Mutagen allows duplicate names."""
     target = session_name(config.agent_id)
-    for s in _list_sessions(config):
-        if s.get("name") == target or s.get("identifier", "").endswith(target):
-            return s
-    return None
+    return [
+        s
+        for s in _list_sessions(config)
+        if s.get("name") == target or s.get("identifier", "").endswith(target)
+    ]
+
+
+def _find_session(config: CinnaConfig) -> dict | None:
+    return next(iter(_named_sessions(config)), None)
 
 
 def start(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
@@ -275,19 +273,28 @@ def start(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
     )
 
     ensure_daemon_running(config)
-    write_mutagen_yml(workspace_root)
 
     # Foreground-sync model: every `cinna sync start` owns a fresh session for
     # its lifetime. If a same-named session is already present — either from a
     # crashed previous run or a parallel terminal — we terminate it first so
     # there's exactly one owner. Other terminals wanting to observe can use
     # `cinna sync status`.
+    #
+    # One created without the ignore list is replaced by the migration instead,
+    # which flushes first and refuses when it cannot.
+    if any(not has_never_sync(s) for s in _named_sessions(config)):
+        migrate_session(config)
+        migrated = _find_session(config)
+        if migrated and _same_dir(_local_dir(migrated), workspace_dir(workspace_root)):
+            return _to_status(config, migrated)
+
     existing = _find_session(config)
     if existing is not None:
         logger.info("Terminating pre-existing session %s before creating fresh one", existing.get("name"))
         _run_mutagen(["sync", "terminate", session_name(config.agent_id)], config)
 
     _create_session(config, workspace_root)
+    finish_credentials_cleanup(config, workspace_root)
     return status(config)
 
 
@@ -299,6 +306,9 @@ def ensure_session(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
     (creating it only if missing) and reuses a live ``cinna dev`` session rather
     than killing it. The session persists in the daemon after the command exits,
     so subsequent edits keep syncing until ``cinna dev`` or ``cinna disconnect``.
+
+    The one exception is a session created without the ignore list: it is
+    replaced once (``migrate_session``).
     """
     upsert_agent_registry(
         config.agent_id,
@@ -308,13 +318,15 @@ def ensure_session(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
         frontend_url=config.frontend_url,
     )
     ensure_daemon_running(config)
-    write_mutagen_yml(workspace_root)
 
-    existing = _find_session(config)
-    if existing is not None:
-        return _to_status(config, existing)
+    sessions = _named_sessions(config)
+    if any(not has_never_sync(s) for s in sessions):
+        migrate_session(config)
+        return status(config)
 
-    _create_session(config, workspace_root)
+    if not sessions:
+        _create_session(config, workspace_root)
+    finish_credentials_cleanup(config, workspace_root)
     return status(config)
 
 
@@ -343,6 +355,7 @@ def _create_session(config: CinnaConfig, workspace_root: Path) -> None:
         session_name(config.agent_id),
         "--sync-mode=two-way-safe",
         "--ignore-vcs",
+        *(f"--ignore={pattern}" for pattern in NEVER_SYNC),
         str(local_path),
         remote_url,
     ]
@@ -463,7 +476,10 @@ def heal_session(config: CinnaConfig, workspace_root: Path | None) -> tuple[Sync
 
 
 def flush(
-    config: CinnaConfig, timeout: float = 600.0, workspace_root: Path | None = None
+    config: CinnaConfig,
+    timeout: float = 600.0,
+    workspace_root: Path | None = None,
+    strict: bool = False,
 ) -> SyncStatus:
     """Force a sync cycle and block until it completes; return the new status.
 
@@ -475,6 +491,9 @@ def flush(
     A session that lost its remote (the environment was restarted or rebuilt)
     is reconnected — and, given ``workspace_root`` of an account-managed
     workspace, its expired token re-minted — and the flush retried once.
+
+    ``strict`` raises on every non-zero exit, conflicts or not: the caller needs
+    proof that a cycle completed.
     """
     result = _run_mutagen(
         ["sync", "flush", session_name(config.agent_id)], config
@@ -497,11 +516,248 @@ def flush(
         # A flush with unresolved conflicts can exit non-zero on some Mutagen
         # versions; the conflicts are reported via status, so don't hard-fail on
         # that — only raise on a genuine transport / session error.
-        if "conflict" not in stderr.lower():
+        if strict or "conflict" not in stderr.lower():
             raise click.ClickException(
                 f"Sync flush failed:\n{stderr or result.stdout.strip()}"
             )
     return status(config)
+
+
+# ─── moving sessions created without NEVER_SYNC onto it ────────────────────
+#
+# Up to 0.8.0 the ignore list was never applied, so `credentials/`, caches and
+# dependency folders synced both ways. While such a session exists, deleting one
+# of those folders locally deletes it in the container.
+
+
+def has_never_sync(session: dict) -> bool:
+    """Whether the session was created with the whole ``NEVER_SYNC`` list."""
+    return set(NEVER_SYNC) <= set((session.get("ignore") or {}).get("paths") or [])
+
+
+def _same_dir(a: Path, b: Path) -> bool:
+    return a.resolve() == b.resolve()
+
+
+def _local_dir(session: dict) -> Path:
+    return Path((session.get("alpha") or {}).get("path") or "")
+
+
+def _cleanup_marker(workspace_root: Path) -> Path:
+    """Proof, kept on disk, that the local ``credentials/`` was fully synced.
+
+    Holds the folder's fingerprint. Written after the old session's last flush,
+    before it is terminated, so a later run can finish an interrupted migration.
+    """
+    return session_log_dir(workspace_root) / "credentials-cleanup.json"
+
+
+def _credentials_fingerprint(workspace_root: Path) -> str | None:
+    """Names, sizes and mtimes under ``workspace/credentials/`` (never contents).
+
+    None when there is no such real directory. The name must match exactly and a
+    symlink does not count: ``/credentials/`` ignores neither, so removing one
+    would reach the container.
+    """
+    ws = workspace_dir(workspace_root)
+    folder = ws / "credentials"
+    if not ws.is_dir() or "credentials" not in os.listdir(ws):
+        return None
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    entries = []
+    for path in folder.rglob("*"):
+        try:
+            st = path.lstat()
+        except FileNotFoundError:  # replaced while we look; the next pass differs
+            continue
+        rel = str(path.relative_to(folder))
+        if stat.S_ISDIR(st.st_mode):
+            entries.append([rel, "dir"])
+        elif path.name != ".DS_Store":
+            entries.append([rel, st.st_size, st.st_mtime_ns])
+    return hashlib.sha256(json.dumps(sorted(entries, key=str)).encode()).hexdigest()
+
+
+def _unsynced_credentials(session: dict) -> list[str]:
+    """Paths in ``credentials/`` whose local copy the container may not have.
+
+    Mutagen lists only the first few conflicts and problems and counts the rest
+    in ``excluded*``; an unlisted one may be in ``credentials/``.
+    """
+    alpha, beta = session.get("alpha") or {}, session.get("beta") or {}
+    paths: set[str] = set()
+    for conflict in session.get("conflicts") or []:
+        paths.add(conflict.get("root") or "")
+        for side in ("alphaChanges", "betaChanges"):
+            paths.update(c.get("path") or "" for c in conflict.get(side) or [])
+    for problem in [
+        *(alpha.get("scanProblems") or []),
+        *(beta.get("transitionProblems") or []),
+    ]:
+        paths.add(problem.get("path") or "")
+    hits = sorted(p for p in paths if p == "credentials" or p.startswith("credentials/"))
+    if not hits and "" in paths:
+        hits = ["the workspace root"]
+    if not hits and (
+        session.get("excludedConflicts")
+        or alpha.get("excludedScanProblems")
+        or beta.get("excludedTransitionProblems")
+    ):
+        hits = ["more conflicts or problems than Mutagen lists"]
+    return hits
+
+
+def _not_settled(config: CinnaConfig, reason: str) -> click.ClickException:
+    return click.ClickException(
+        f"Sync session {session_name(config.agent_id)} must be replaced (it also "
+        f"syncs credentials/ and caches), but it could not finish syncing first: "
+        f"{reason}\nNothing was changed. Retry once the agent's environment is "
+        "running; 'cinna doctor' clears a session that cannot recover."
+    )
+
+
+def _require_syncable(config: CinnaConfig, sessions: list[dict]) -> None:
+    for s in sessions:
+        status_text = (s.get("status") or "").lower()
+        # Checked before the flush too: its reconnect resumes a halted session,
+        # and one halted on a deleted local root must not run again.
+        if s.get("paused") or status_text.startswith("halted"):
+            raise _not_settled(config, "paused" if s.get("paused") else status_text)
+
+
+def migrate_session(config: CinnaConfig) -> None:
+    """Replace this agent's session(s) with one that carries ``NEVER_SYNC``.
+
+    Flush, terminate, create, read the ignores back, and only then remove the
+    local ``credentials/``. Anything short of a settled flush raises with the old
+    session untouched. Open conflicts do not block: both sides keep their copy
+    and the new session reports them again. Works on the session's own local
+    folder, which may not be the one the command runs in.
+    """
+    old = _named_sessions(config)
+    if not old:
+        return
+    _require_syncable(config, old)
+    local = _local_dir(old[0])
+    if local.name != "workspace" or not all(_same_dir(_local_dir(s), local) for s in old):
+        raise _not_settled(config, "its local folder is not one agent workspace")
+    if not local.is_dir():
+        raise _not_settled(config, f"{local} is missing")
+    workspace_root = local.parent
+    ids = {s.get("identifier") for s in old}
+
+    console.status("Replacing the sync session: credentials/ and caches stop syncing...")
+    for _ in range(3):
+        # A folder that is the same before and after the flush was synced whole.
+        before = _credentials_fingerprint(workspace_root)
+        try:
+            flush(config, workspace_root=workspace_root, strict=True)
+        except click.ClickException as exc:
+            raise _not_settled(config, exc.format_message()) from exc
+        fingerprint = _credentials_fingerprint(workspace_root)
+        if fingerprint == before:
+            break
+    settled = _named_sessions(config)
+    _require_syncable(config, settled)
+    if {s.get("identifier") for s in settled} != ids:
+        raise _not_settled(config, "another command replaced it meanwhile")
+    for s in settled:
+        ends = (s.get("alpha") or {}, s.get("beta") or {})
+        if s.get("lastError") or not all(e.get("connected") for e in ends):
+            raise _not_settled(config, s.get("lastError") or "disconnected")
+
+    marker = _cleanup_marker(workspace_root)
+    marker.unlink(missing_ok=True)
+    if fingerprint is not None:
+        unsynced = [p for s in settled for p in _unsynced_credentials(s)]
+        if fingerprint != before:
+            unsynced = ["files in it keep changing"]
+        if unsynced:
+            console.warn(
+                f"Keeping {local / 'credentials'}: it may differ from the "
+                f"container's copy ({', '.join(unsynced)})."
+            )
+        else:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(json.dumps({"fingerprint": fingerprint}))
+
+    # By identifier: a same-named session created meanwhile is not ours to end.
+    result = _run_mutagen(["sync", "terminate", *sorted(ids)], config)
+    if result.returncode != 0:
+        raise click.ClickException(
+            "Could not terminate the old sync session; nothing was deleted:\n"
+            f"{(result.stderr or '').strip()}"
+        )
+    _create_session(config, workspace_root)
+    finish_credentials_cleanup(config, workspace_root)
+
+
+def finish_credentials_cleanup(config: CinnaConfig, workspace_root: Path) -> None:
+    """Remove the local ``credentials/`` a migration proved synced.
+
+    Needs the marker, a live session on this folder, the ignore list on every
+    session of this agent or folder, and a folder unchanged since the flush. No
+    marker means no proof, so nothing happens.
+    """
+    marker = _cleanup_marker(workspace_root)
+    if not marker.is_file():
+        return
+    local = workspace_dir(workspace_root)
+    folder = local / "credentials"
+    here = [s for s in _list_sessions(config) if _same_dir(_local_dir(s), local)]
+    if not here or not all(has_never_sync(s) for s in [*here, *_named_sessions(config)]):
+        logger.warning("credentials cleanup postponed: no session with the ignore list")
+        return
+    try:
+        expected = json.loads(marker.read_text()).get("fingerprint")
+    except (ValueError, AttributeError):
+        expected = None
+    current = _credentials_fingerprint(workspace_root)
+    marker.unlink(missing_ok=True)
+    if current is None:
+        return
+    if current != expected:
+        console.warn(f"Keeping {folder}: it changed after its last sync.")
+        return
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        console.warn(f"Could not remove all of {folder} ({exc}). Delete it by hand.")
+        return
+    console.status(
+        f"Removed the local copy {folder}; the container keeps its credentials/."
+    )
+
+
+def clone_can_skip_never_synced(config: CinnaConfig, workspace_root: Path) -> bool:
+    """Whether the initial clone may leave ``NEVER_SYNC`` paths out.
+
+    A leftover session without the list on this same folder would read the
+    missing paths as local deletions and delete them in the container. When the
+    local folder is gone or empty there is nothing left to flush, so that session
+    is terminated (which deletes nothing on either side). Otherwise, or when the
+    daemon cannot be asked, the answer is no and the clone extracts everything.
+    """
+    local = workspace_dir(workspace_root)
+    try:
+        result = _run_mutagen(["sync", "list", "--template", "{{json .}}"], config)
+        sessions = json.loads((result.stdout or "").strip() or "[]") or []
+        stale = [
+            s
+            for s in sessions
+            if _same_dir(_local_dir(s), local) and not has_never_sync(s)
+        ]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    if result.returncode != 0:
+        return False
+    if not stale:
+        return True
+    if local.is_dir() and any(local.iterdir()):
+        return False
+    ids = [s["identifier"] for s in stale]
+    return _run_mutagen(["sync", "terminate", *ids], config).returncode == 0
 
 
 def stop(config: CinnaConfig) -> None:

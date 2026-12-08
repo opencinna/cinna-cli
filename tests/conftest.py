@@ -25,6 +25,14 @@ def isolate_global_state(tmp_path: Path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_mutagen_daemon(monkeypatch):
+    """A test that forgets to mock ``_run_mutagen`` must fail, not talk to the
+    developer's live daemon. ``test_sync_session_real_mutagen.py`` points this
+    at a data directory of its own."""
+    monkeypatch.setenv("MUTAGEN_DATA_DIRECTORY", "/dev/null/no-mutagen-in-tests")
+
+
+@pytest.fixture(autouse=True)
 def reset_console_modes():
     """``--json`` / ``--no-input`` flip process-wide switches; never let one
     test's mode leak into the next."""

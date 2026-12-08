@@ -10,6 +10,7 @@ import logging
 import tarfile
 import zipfile
 from pathlib import Path
+from typing import Callable
 
 from cinna import console
 
@@ -55,6 +56,7 @@ def extract_workspace_tarball(
     archive_bytes: bytes,
     workspace: Path,
     only_files: set[str] | None = None,
+    skip: Callable[[str, bool], bool] | None = None,
 ) -> list[str]:
     """Extract workspace archive to the workspace directory.
 
@@ -63,21 +65,23 @@ def extract_workspace_tarball(
     Validates: no path traversal, no symlinks, max file size.
 
     If only_files is provided, only extracts files whose relative path is in the set.
+    ``skip(relative_path, is_dir)`` leaves out every entry it returns True for.
     """
     workspace.mkdir(parents=True, exist_ok=True)
 
     if zipfile.is_zipfile(io.BytesIO(archive_bytes)):
         logger.debug("Detected zip archive (%d bytes)", len(archive_bytes))
-        return _extract_zip(archive_bytes, workspace, only_files)
+        return _extract_zip(archive_bytes, workspace, only_files, skip)
     else:
         logger.debug("Detected tar archive (%d bytes)", len(archive_bytes))
-        return _extract_tar(archive_bytes, workspace, only_files)
+        return _extract_tar(archive_bytes, workspace, only_files, skip)
 
 
 def _extract_tar(
     archive_bytes: bytes,
     workspace: Path,
     only_files: set[str] | None = None,
+    skip: Callable[[str, bool], bool] | None = None,
 ) -> list[str]:
     """Extract a tar archive (any compression) to workspace."""
     extracted = []
@@ -86,6 +90,8 @@ def _extract_tar(
             member_path = Path(member.name)
             if member_path.is_absolute() or ".." in member_path.parts:
                 console.warn(f"Skipping unsafe path: {member.name}")
+                continue
+            if skip is not None and skip(member.name, member.isdir()):
                 continue
             if member.issym() or member.islnk():
                 console.warn(f"Skipping symlink: {member.name}")
@@ -118,6 +124,7 @@ def _extract_zip(
     archive_bytes: bytes,
     workspace: Path,
     only_files: set[str] | None = None,
+    skip: Callable[[str, bool], bool] | None = None,
 ) -> list[str]:
     """Extract a zip archive to workspace."""
     extracted = []
@@ -126,6 +133,8 @@ def _extract_zip(
             member_path = Path(info.filename)
             if member_path.is_absolute() or ".." in member_path.parts:
                 console.warn(f"Skipping unsafe path: {info.filename}")
+                continue
+            if skip is not None and skip(info.filename, info.is_dir()):
                 continue
             if info.file_size > MAX_FILE_SIZE:
                 console.warn(f"Skipping large file: {info.filename}")

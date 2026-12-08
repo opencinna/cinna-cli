@@ -15,7 +15,7 @@ from cinna.config import (
 )
 from cinna.doctor import diagnose
 from cinna.main import cli
-from cinna.sync_session import session_name
+from cinna.sync_session import NEVER_SYNC, session_name
 
 
 @pytest.fixture
@@ -44,6 +44,7 @@ def _session(agent_id: str, status: str, beta_connected: bool, last_error=None):
         "name": session_name(agent_id),
         "status": status,
         "paused": False,
+        "ignore": {"vcs": True, "paths": list(NEVER_SYNC)},
         "lastError": last_error,
         "alpha": {"connected": True, "path": f"/ws/{agent_id}/workspace"},
         "beta": {"connected": beta_connected},
@@ -378,3 +379,47 @@ def test_sweep_ignores_non_cinna_sessions(
     assert result.exit_code == 0
     assert "Active Mutagen sessions" not in result.output
     _term.assert_not_called()
+
+
+# ── sessions created without the ignore list ─────────────────────────────────
+
+
+def _unscoped(agent_id: str, status: str = "watching"):
+    return {**_session(agent_id, status, beta_connected=True), "ignore": {"vcs": True}}
+
+
+@patch("cinna.main._probe_token_statuses", return_value={})
+@patch("cinna.doctor.sync_session.terminate_named", return_value=True)
+@patch("cinna.doctor.sync_session.migrate_session")
+@patch("cinna.doctor.sync_session.list_all_sessions")
+def test_unscoped_session_is_migrated_not_terminated(
+    _sessions, _migrate, _term, _probe, runner, tmp_path
+):
+    _register_intact(tmp_path, "agentold")
+    _sessions.return_value = [_unscoped("agentold")]
+
+    result = runner.invoke(cli, ["doctor", "--dry-run"])
+    assert "Sessions without the ignore list (1)" in result.output
+    _migrate.assert_not_called()
+
+    result = runner.invoke(cli, ["doctor", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert _migrate.call_args[0][0].agent_id == "agentold"
+
+    # A refused migration leaves the session running.
+    _migrate.side_effect = RuntimeError("not settled")
+    result = runner.invoke(cli, ["doctor", "--yes"])
+    assert "not settled" in result.output
+    _term.assert_not_called()
+
+
+@patch("cinna.main._probe_token_statuses", return_value={})
+@patch("cinna.doctor.sync_session.list_all_sessions")
+def test_halted_unscoped_session_is_left_to_the_terminate_steps(
+    _sessions, _probe, tmp_path
+):
+    _register_intact(tmp_path, "agentold")
+    _sessions.return_value = [_unscoped("agentold", "halted-on-root-emptied")]
+    assert diagnose() == []
+    _sessions.return_value = [_unscoped("agentold", "halted-on-root-deletion")]
+    assert [f.category for f in diagnose()] == ["zombie_session"]

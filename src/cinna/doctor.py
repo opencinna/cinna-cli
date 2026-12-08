@@ -14,6 +14,9 @@ sessions. It heals the failure modes that accumulate over time:
     (``connecting-beta`` / beta polling error). Terminated.
   * **orphan_session** — a ``cinna-*`` session with no registry entry at all.
     Terminated.
+  * **unscoped_session** — a working session created without the ignore list
+    (cinna-cli up to 0.8.0), so it also syncs ``credentials/`` and caches.
+    Replaced through ``sync_session.migrate_session``.
   * **token_remint**   — an expired CLI token on an account-managed workspace.
     Re-minted automatically through the parent account token (no paste).
   * **token_report**   — an expired CLI token on a standalone workspace, which
@@ -23,8 +26,9 @@ Why a dedicated command rather than self-healing sessions: Mutagen has **no**
 "give up after N failures" knob — a session retries a dead remote forever until
 something pauses or terminates it — so the leftovers need an explicit sweep.
 
-The repair is offered as three ordered, independently-confirmed steps — each
-defaulting to **Yes**:
+The repair is offered as ordered, independently-confirmed steps — each
+defaulting to **Yes** (sessions without the ignore list, when there are any, are
+replaced between 1 and 2):
 
   1. **delete stalled sessions** — the broken state above (deleted workspaces,
      halted / dead / orphaned sessions).
@@ -69,6 +73,7 @@ CATEGORY_ORDER: list[tuple[str, str]] = [
     ("zombie_session", "Session halted (local root deleted)"),
     ("dead_remote", "Session stuck on an unreachable remote"),
     ("orphan_session", "Orphaned session (no registry entry)"),
+    ("unscoped_session", "Session also syncs credentials/ and caches"),
     ("token_remint", "Expired token — account re-mint"),
     ("account_token_expired", "Account token expired — renew it"),
     ("token_report", "Expired token — manual refresh needed"),
@@ -181,6 +186,14 @@ def _make_stale_fix(
         remove_agent_registry(agent_id)
         msgs.append("registry entry removed")
         return ", ".join(msgs)
+
+    return apply
+
+
+def _make_migrate(workspace_root: Path) -> Callable[[], str]:
+    def apply() -> str:
+        sync_session.migrate_session(load_config(workspace_root))
+        return "session replaced; credentials/ and caches no longer sync"
 
     return apply
 
@@ -306,6 +319,21 @@ def diagnose() -> list[Finding]:
                         f"(status: {status or 'unknown'})",
                         "terminate session",
                         _make_terminate(sname, cfg),
+                        session=sname,
+                    )
+                )
+            elif not status.startswith("halted") and not sync_session.has_never_sync(
+                session
+            ):
+                # Halted ones cannot be flushed, so they cannot be migrated; the
+                # active-session step clears them.
+                findings.append(
+                    Finding(
+                        "unscoped_session",
+                        label,
+                        "session also syncs credentials/, node_modules/ and caches",
+                        "flush, replace the session, remove the local credentials/",
+                        _make_migrate(root),
                         session=sname,
                     )
                 )
@@ -549,8 +577,8 @@ def _apply_step(
 def run_doctor(dry_run: bool, yes: bool) -> None:
     """Scan, report, and (unless ``dry_run``) repair stale sync state.
 
-    The repair walks three ordered, independently-confirmed steps — each
-    defaulting to Yes:
+    The repair walks ordered, independently-confirmed steps — each defaulting to
+    Yes (sessions without the ignore list are replaced between 1 and 2):
 
       1. **Delete stalled sessions** — deleted workspaces and halted / dead /
          orphaned Mutagen sessions.
@@ -572,6 +600,7 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     live = _collect_cinna_sessions(entries, cfg)
 
     stalled = [f for f in findings if f.category in _STALLED_CATEGORIES]
+    unscoped = [f for f in findings if f.category == "unscoped_session"]
     remint = [f for f in findings if f.category == "token_remint"]
     manual = [f for f in findings if f.apply is None]
 
@@ -598,6 +627,9 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     if stalled:
         _gap()
         _print_table(stalled, "Stalled sessions / state", "Planned fix")
+    if unscoped:
+        _gap()
+        _print_table(unscoped, "Sessions without the ignore list", "Planned fix")
     if active:
         _gap()
         _print_sessions_table(active, "Active Mutagen sessions")
@@ -627,6 +659,15 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
         f"Delete {len(stalled)} stalled session(s)?",
         yes,
         skip_message="No stalled sessions deleted.",
+    )
+
+    # Then replace sessions without the ignore list. They are not in ``active``,
+    # so one that cannot be flushed (or a declined prompt) stays as it is.
+    applied += _apply_step(
+        unscoped,
+        f"Replace {len(unscoped)} session(s) that also sync credentials/ and caches?",
+        yes,
+        skip_message="Sessions not replaced.",
     )
 
     # Step 2 — terminate the healthy, no-longer-needed active sessions.
