@@ -32,6 +32,18 @@ def no_real_mutagen_daemon(monkeypatch):
     monkeypatch.setenv("MUTAGEN_DATA_DIRECTORY", "/dev/null/no-mutagen-in-tests")
 
 
+REAL_WAKE = sync_session_module.wake
+REAL_MEASURE_HELD = sync_session_module.measure_held
+
+
+@pytest.fixture(autouse=True)
+def no_platform_calls_from_sync(monkeypatch):
+    """Session code wakes the environment and asks for folder sizes first. Tests
+    about those two put ``REAL_WAKE`` / ``REAL_MEASURE_HELD`` back."""
+    monkeypatch.setattr(sync_session_module, "wake", lambda *_a, **_k: None)
+    monkeypatch.setattr(sync_session_module, "measure_held", lambda *_a, **_k: [])
+
+
 @pytest.fixture(autouse=True)
 def reset_console_modes():
     """``--json`` / ``--no-input`` flip process-wide switches; never let one

@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+from cinna.sync_scope import Scope
 from cinna.sync_session import (
     NEVER_SYNC,
     list_conflicts,
@@ -562,7 +563,8 @@ def test_ensure_session_reuses_existing(
         {
             **_watching(),
             "name": session_name(sample_config.agent_id),
-            "ignore": {"paths": list(NEVER_SYNC)},
+            "ignore": {"paths": Scope().patterns},
+            "labels": {"cinna-scope": Scope().digest},
         }
     ]
     ensure_session(sample_config, tmp_path)
@@ -632,7 +634,7 @@ def test_flush_re_mints_a_refused_token_in_an_account_workspace(mock_find, mock_
     flushes = iter([MagicMock(returncode=1, stderr=_CANT_SYNC, stdout=""), MagicMock(returncode=0, stderr="", stdout="")])
     mock_run.side_effect = lambda args, config, **kw: next(flushes) if args[:2] == ["sync", "flush"] else MagicMock(returncode=0, stderr="", stdout="")
     refused = "unable to connect to beta: … server rejected WebSocket connection: HTTP 403"
-    mock_find.side_effect = [_session("connecting-beta", refused), _session("watching"), _session("watching")]
+    mock_find.side_effect = [_session("connecting-beta", refused), _session("connecting-beta", refused), _session("watching"), _session("watching")]
     reminted = []
     monkeypatch.setattr(doctor, "_account_root_for", lambda root: tmp_path)
     monkeypatch.setattr(doctor, "_make_remint", lambda agent_id, root: lambda: reminted.append(agent_id) or "ok")
@@ -667,4 +669,4 @@ def test_an_ordinary_flush_failure_is_not_retried(mock_run, sample_config):
     mock_run.return_value = MagicMock(returncode=1, stderr="Error: unable to locate requested sessions", stdout="")
     with pytest.raises(click.ClickException, match="Sync flush failed"):
         flush(sample_config)
-    assert mock_run.call_count == 1
+    assert [c.args[0][1] for c in mock_run.call_args_list].count("flush") == 1

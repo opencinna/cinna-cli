@@ -1,9 +1,11 @@
 """Setup flow: exchange token, install Mutagen, clone workspace, start sync."""
 
+import io
 import logging
 import os
 import platform
 import re
+import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -22,9 +24,9 @@ from cinna.config import (
     workspace_dir,
 )
 from cinna.client import PlatformClient
-from cinna.sync import extract_workspace_tarball, ensure_workspace_dirs
+from cinna.sync import ensure_workspace_dirs, extract_workspace_tarball, read_archive_member
 from cinna.mutagen_runtime import ensure_mutagen_ready
-from cinna import sync_session
+from cinna import sync_scope, sync_session
 from cinna.context import (
     generate_context_files,
     generate_mcp_json,
@@ -287,6 +289,50 @@ def prepare_git_layout(
     return clone_root, workspace_root, coords
 
 
+def _remote_manifest(client: PlatformClient, agent_id: str) -> str | None:
+    """The agent's ``cinna-agent.json``, for its ``sync`` section; None when there
+    is none or the server cannot serve single files."""
+    target = io.BytesIO()
+    try:
+        client.download_workspace_path(
+            agent_id, sync_scope.MANIFEST, target, max_bytes=sync_scope.MB
+        )
+        with zipfile.ZipFile(target) as zf:
+            return zf.read(sync_scope.MANIFEST).decode("utf-8")
+    except Exception as exc:  # noqa: BLE001 — the defaults are always usable
+        logger.info("no remote manifest before the clone: %s", exc)
+        return None
+
+
+def clone_workspace(client: PlatformClient, config: CinnaConfig, workspace_root: Path) -> None:
+    """Download the workspace without what does not sync live.
+
+    The server leaves it out of the archive when it can. The same patterns are
+    applied on extract, so an older server gives the same files on disk.
+    """
+    ws_dir = workspace_dir(workspace_root)
+    text = _remote_manifest(client, config.agent_id)
+    rules, warnings = sync_scope.parse_manifest_text(text)
+    held = sync_session.measure_held(config, workspace_root, rules) or []
+    sync_scope.save_held(workspace_root, held)
+    scope = sync_scope.Scope(rules, held)
+    # Asked before the folder is filled; see the function for what could go wrong.
+    patterns = sync_session.clone_patterns(config, workspace_root, scope)
+    scoped = patterns == scope.patterns
+    ws_dir.mkdir(exist_ok=True)
+    data = client.download_workspace(
+        config.agent_id, exclude=scope.excludes() if scoped else None
+    )
+    logger.info("Workspace downloaded (%d bytes)", len(data))
+    if scoped and text is None:
+        text = read_archive_member(data, sync_scope.MANIFEST)
+        rules, warnings = sync_scope.parse_manifest_text(text)
+        patterns = sync_scope.Scope(rules, held).patterns
+    for warning in warnings:
+        console.warn(warning)
+    extract_workspace_tarball(data, ws_dir, skip=sync_scope.Matcher(patterns).ignored)
+
+
 def provision_workspace(
     client: PlatformClient,
     config: CinnaConfig,
@@ -311,23 +357,14 @@ def provision_workspace(
     # Initial clone
     console.step(first_step + 1, total, "Cloning workspace...")
     ws_dir = workspace_dir(workspace_root)
-    # Asked before the folder is filled; see the function for what could go wrong.
-    skip = (
-        sync_session.never_synced
-        if sync_session.clone_can_skip_never_synced(config, workspace_root)
-        else None
-    )
-    ws_dir.mkdir(exist_ok=True)
     try:
-        logger.info("Downloading workspace for agent %s", config.agent_id)
-        ws_tarball = client.download_workspace(config.agent_id)
-        logger.info("Workspace downloaded (%d bytes)", len(ws_tarball))
-        extract_workspace_tarball(ws_tarball, ws_dir, skip=skip)
+        clone_workspace(client, config, workspace_root)
         console.status("Workspace cloned")
     except Exception as e:
         logger.warning("Workspace download failed: %s", e)
         console.warn(f"Workspace download failed: {e}")
         console.warn("Mutagen will reconcile on first sync start.")
+        ws_dir.mkdir(exist_ok=True)
     ensure_workspace_dirs(ws_dir)
 
     # Context files + MCP config

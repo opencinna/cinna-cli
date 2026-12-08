@@ -13,10 +13,10 @@ from pathlib import Path
 from typing import Callable
 
 from cinna import console
+from cinna.sync_scope import MAX_FILE_SIZE
 
 logger = logging.getLogger("cinna.sync")
 
-MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB
 
 # ``TarFile.extract(..., filter=...)`` (PEP 706) only exists on Python 3.12+ and
 # the 3.10.12 / 3.11.4 security backports; on older 3.10/3.11 patch releases it
@@ -50,6 +50,19 @@ def ensure_workspace_dirs(workspace: Path) -> None:
         "app-data/cache",
     ):
         (workspace / rel).mkdir(parents=True, exist_ok=True)
+
+
+def read_archive_member(archive_bytes: bytes, name: str) -> str | None:
+    """One text file from a workspace archive; None when it is not there."""
+    try:
+        if zipfile.is_zipfile(io.BytesIO(archive_bytes)):
+            with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+                return zf.read(name).decode("utf-8")
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as tar:
+            member = tar.extractfile(name)
+            return member.read().decode("utf-8") if member else None
+    except (KeyError, UnicodeError):
+        return None
 
 
 def extract_workspace_tarball(

@@ -12,7 +12,8 @@ import pytest
 from cinna import sync_session
 from cinna.config import workspace_dir
 from cinna.sync import extract_workspace_tarball
-from cinna.sync_session import NEVER_SYNC, never_synced, session_name
+from cinna.sync_scope import NEVER_SYNC, Scope, never_synced
+from cinna.sync_session import session_name
 
 
 def _ok(stdout="", returncode=0, stderr=""):
@@ -66,12 +67,20 @@ class FakeMutagen:
                     if s["identifier"] not in args and s["name"] not in args
                 ]
             return self.terminate_result
+        if verb in ("pause", "resume"):
+            for s in self.sessions:
+                s["paused"] = verb == "pause"
         if verb == "create":
             self.create_args = args
             if self.create_result.returncode == 0:
                 ignores = [a.split("=", 1)[1] for a in args if a.startswith("--ignore=")]
+                labels = dict(
+                    a.removeprefix("--label=").split("=") for a in args if a.startswith("--label=")
+                )
                 self.sessions.append(
-                    self.session("sync_new", [] if self.drop_ignores else ignores)
+                    self.session(
+                        "sync_new", [] if self.drop_ignores else ignores, labels=labels
+                    )
                 )
             return self.create_result
         return _ok()
@@ -114,7 +123,7 @@ def test_migration_order_and_delete_last(run, fake, capsys):
 def test_create_passes_every_ignore_as_a_flag(run, fake):
     fake.sessions = []
     run(fake.config, fake.root)
-    assert [f"--ignore={p}" for p in NEVER_SYNC] == [
+    assert [f"--ignore={p}" for p in Scope().patterns] == [
         a for a in fake.create_args if a.startswith("--ignore=")
     ]
     assert "--ignore-vcs" in fake.create_args
@@ -122,7 +131,9 @@ def test_create_passes_every_ignore_as_a_flag(run, fake):
 
 
 def test_session_with_the_list_is_reused(fake):
-    fake.sessions = [fake.session("sync_ok", NEVER_SYNC)]
+    fake.sessions = [
+        fake.session("sync_ok", Scope().patterns, labels={"cinna-scope": Scope().digest})
+    ]
     sync_session.ensure_session(fake.config, fake.root)
     assert fake.log == []
     assert fake.credentials.exists()
@@ -329,8 +340,9 @@ def test_extract_skips_the_list_only_when_asked(kind, tmp_path):
 
 
 def test_clone_filters_without_an_old_session(fake):
-    fake.sessions = [fake.session("sync_ok", NEVER_SYNC)]
-    assert sync_session.clone_can_skip_never_synced(fake.config, fake.root)
+    scope = Scope()
+    fake.sessions = [fake.session("sync_ok", scope.patterns, labels={"cinna-scope": scope.digest})]
+    assert sync_session.clone_patterns(fake.config, fake.root, scope) == scope.patterns
     assert fake.log == []
 
 
@@ -338,15 +350,17 @@ def test_clone_into_a_deleted_folder_ends_the_old_session_first(fake):
     """Left alive, it would read the filtered clone as deletions."""
     (fake.credentials / "credentials.json").unlink()
     fake.credentials.rmdir()
-    assert sync_session.clone_can_skip_never_synced(fake.config, fake.root)
+    assert sync_session.clone_patterns(fake.config, fake.root, Scope()) == Scope().patterns
     assert fake.sessions == []
 
 
-def test_clone_extracts_everything_when_an_old_session_may_live(fake, monkeypatch):
-    assert not sync_session.clone_can_skip_never_synced(fake.config, fake.root)
+def test_clone_leaves_out_only_what_a_leftover_session_ignores(fake, monkeypatch):
+    assert sync_session.clone_patterns(fake.config, fake.root, Scope()) == []
     assert len(fake.sessions) == 1
+    fake.sessions = [fake.session("sync_081", NEVER_SYNC)]  # app-data/ syncs in 0.8.1
+    assert sync_session.clone_patterns(fake.config, fake.root, Scope()) == list(NEVER_SYNC)
     monkeypatch.setattr(sync_session, "_run_mutagen", lambda *a, **k: _ok(returncode=1))
-    assert not sync_session.clone_can_skip_never_synced(fake.config, fake.root)
+    assert sync_session.clone_patterns(fake.config, fake.root, Scope()) == []
 
 
 def test_migration_keeps_git_tracked_credentials(fake, capsys):

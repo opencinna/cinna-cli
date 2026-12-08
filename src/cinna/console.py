@@ -91,6 +91,21 @@ def interactive() -> bool:
     return not no_input and sys.stdin.isatty()
 
 
+@contextlib.contextmanager
+def to_stderr():
+    """Print to stderr meanwhile, for commands whose stdout is somebody's data
+    (``cinna exec``, the NDJSON of ``cinna chat``)."""
+    global console
+    if json_mode:
+        yield
+        return
+    previous, console = console, _Console(stderr=True)
+    try:
+        yield
+    finally:
+        console = previous
+
+
 # ── prompting (honors --no-input) ────────────────────────────────────────────
 
 _NO_DEFAULT = object()

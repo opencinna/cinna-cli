@@ -15,6 +15,8 @@ logger = logging.getLogger("cinna.client")
 
 DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 DOWNLOAD_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
+# A file route may first wake the environment (120 s), then wait for its data.
+FILES_TIMEOUT = httpx.Timeout(630.0, connect=10.0)
 # Exec streams can be long-running — disable read timeout so idle output doesn't abort.
 EXEC_STREAM_TIMEOUT = httpx.Timeout(None, connect=10.0)
 
@@ -213,13 +215,114 @@ class PlatformClient:
 
     # --- Workspace (initial clone only; Mutagen owns it afterwards) ---
 
-    def download_workspace(self, agent_id: str) -> bytes:
-        """GET /api/v1/cli/agents/{id}/workspace — one-shot tarball for initial clone."""
+    def download_workspace(self, agent_id: str, exclude: list[str] | None = None) -> bytes:
+        """GET /api/v1/cli/agents/{id}/workspace — one-shot archive for the first clone.
+
+        ``exclude`` patterns are applied by the server when it can (it then sends
+        ``X-Cinna-Scope-Applied``). Callers filter on extract either way.
+        """
         response = self._client.get(
             f"/api/v1/cli/agents/{agent_id}/workspace",
-            timeout=DOWNLOAD_TIMEOUT,
+            params={"exclude": exclude} if exclude else None,
+            timeout=FILES_TIMEOUT,
         )
-        return self._handle_response(response).content
+        self._handle_response(response)
+        logger.info("clone scope applied: %s", response.headers.get("x-cinna-scope-applied"))
+        return response.content
+
+    # --- Wake and workspace files (cinna-core with sync scope) ---
+
+    def wake(self, agent_id: str) -> bool:
+        """POST …/wake — blocks until the environment runs. False: no such route."""
+        response = self._client.post(f"/api/v1/cli/agents/{agent_id}/wake", timeout=FILES_TIMEOUT)
+        if response.status_code in (404, 405) and _coded_refusal(response) is None:
+            return False
+        self._files_response(response)
+        return True
+
+    def _files_response(self, response: httpx.Response) -> httpx.Response:
+        """Errors of the file routes: the server's code, with a remedy."""
+        if response.status_code < 400:
+            return response
+        refusal = _coded_refusal(response)
+        if refusal is None:
+            if response.status_code in (404, 405):
+                raise CodedRefusal(
+                    response.status_code, "server_too_old", "This command needs a newer server."
+                )
+            if response.status_code == 413:  # a proxy's own HTML answer
+                raise CodedRefusal(413, "too_large", "The server refused the size.")
+            return self._handle_response(response)
+        detail = response.json().get("detail")
+        for key in ("total_size", "total_files", "max_bytes"):
+            if isinstance(detail, dict) and detail.get(key) is not None:
+                refusal.extra[key] = detail[key]
+        if refusal.code == "environment_update_required":
+            refusal.detail += "\nRebuild the environment: cinna agent rebuild-env <agent>"
+            refusal.message = refusal.detail
+        raise refusal
+
+    def list_workspace(
+        self,
+        agent_id: str,
+        path: str = "",
+        depth: int = 1,
+        since: str | None = None,
+        exclude: list[str] | None = None,
+    ) -> dict:
+        """GET …/workspace/entries — remote files with recursive folder sizes."""
+        params: dict = {"path": path, "depth": depth}
+        if since:
+            params["since"] = since
+        if exclude:
+            params["exclude"] = exclude
+        response = self._client.get(
+            f"/api/v1/cli/agents/{agent_id}/workspace/entries",
+            params=params,
+            timeout=FILES_TIMEOUT,
+        )
+        return self._files_response(response).json()
+
+    def download_workspace_path(
+        self,
+        agent_id: str,
+        path: str,
+        target,
+        since: str | None = None,
+        max_bytes: int | None = None,
+        exclude: list[str] | None = None,
+    ) -> None:
+        """GET …/workspace/archive — a zip of one file or folder, into ``target``
+        (a binary file)."""
+        params: dict = {"path": path}
+        if since:
+            params["since"] = since
+        if max_bytes is not None:
+            params["max_bytes"] = max_bytes
+        if exclude:
+            params["exclude"] = exclude
+        with self._client.stream(
+            "GET",
+            f"/api/v1/cli/agents/{agent_id}/workspace/archive",
+            params=params,
+            timeout=FILES_TIMEOUT,
+        ) as response:
+            if response.status_code >= 400:
+                response.read()
+                self._files_response(response)
+            for chunk in response.iter_bytes():
+                target.write(chunk)
+
+    def upload_workspace_file(self, agent_id: str, source, path: str, overwrite: bool) -> dict:
+        """PUT …/workspace/file — write one file from ``source`` (a binary file)."""
+        response = self._client.put(
+            f"/api/v1/cli/agents/{agent_id}/workspace/file",
+            params={"path": path, "overwrite": "true" if overwrite else "false"},
+            content=source,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=FILES_TIMEOUT,
+        )
+        return self._files_response(response).json()
 
     # --- Git versioning coordinates ---
 

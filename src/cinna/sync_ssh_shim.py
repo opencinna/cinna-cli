@@ -22,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
+import time
 from typing import Sequence
 from urllib.parse import urlparse
 
@@ -84,7 +86,68 @@ def _ws_url(platform_url: str, agent_id: str) -> str:
     return f"{scheme}://{parsed.netloc}{prefix}/api/v1/cli/agents/{agent_id}/sync-stream"
 
 
-async def _run(ws_url: str, token: str, preamble: dict) -> int:
+# Close codes core sends to a client that announced ``pause``.
+CLOSE_IDLE = 4408
+CLOSE_SUSPENDED = 4409
+# How long the pipes stay open for the pause to land. Exiting first makes Mutagen
+# reconnect before it does.
+PAUSE_GRACE_SECONDS = 10.0
+PAUSE_MIN_SECONDS = 1.5
+_RECORD_EVERY_SECONDS = 30.0
+
+
+def _sync_headers(agent_id: str) -> list[tuple[str, str]]:
+    from cinna.sync_state import is_foreground
+
+    mode = "foreground" if is_foreground(agent_id) else "background"
+    return [("X-Cinna-Sync-Caps", "pause"), ("X-Cinna-Sync-Mode", mode)]
+
+
+def _start_pause(agent_id: str) -> subprocess.Popen | None:
+    """``mutagen sync pause`` in a process of its own: pausing ends this one."""
+    from cinna.mutagen_names import mutagen_binary, session_name
+
+    env = {**os.environ, "MUTAGEN_DISABLE_AUTOSTART": "1"}
+    # Mutagen sets this for its ssh child. A mutagen command that inherits it acts
+    # as a password prompter instead of running.
+    env.pop("MUTAGEN_PROMPTER", None)
+    try:
+        return subprocess.Popen(
+            [mutagen_binary(), "sync", "pause", session_name(agent_id)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        sys.stderr.write(f"cinna-sync-ssh: could not pause the session: {exc}\n")
+        return None
+
+
+async def _pause_and_wait(
+    agent_id: str, pump_stdin: asyncio.Task, talking: asyncio.Event
+) -> None:
+    """Pause, then keep the pipes open until that has landed.
+
+    Over when Mutagen closes our stdin, when the pause fails (``sync create``: no
+    such session yet), or after the grace period. Usually sooner: a pausing
+    Mutagen first asks the remote side to stop polling (``talking``) and waits for
+    an answer that cannot come any more, so we leave and it finishes. A local edit
+    sends the same request, hence the short minimum for the pause to get through.
+    """
+    process = _start_pause(agent_id)
+    started = time.monotonic()
+    while process is not None:
+        waited = time.monotonic() - started
+        if pump_stdin.done() or process.poll() not in (None, 0):
+            return
+        if waited >= PAUSE_GRACE_SECONDS or (waited >= PAUSE_MIN_SECONDS and talking.is_set()):
+            return
+        await asyncio.sleep(0.05)
+
+
+async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
     try:
         import websockets
     except ImportError:
@@ -94,7 +157,9 @@ async def _run(ws_url: str, token: str, preamble: dict) -> int:
         )
         return 1
 
-    headers = [("Authorization", f"Bearer {token}")]
+    from cinna.sync_state import record_sync
+
+    headers = [("Authorization", f"Bearer {token}"), *_sync_headers(agent_id)]
     try:
         connection = await websockets.connect(
             ws_url,
@@ -117,7 +182,10 @@ async def _run(ws_url: str, token: str, preamble: dict) -> int:
         return 1
 
     async with connection as ws:
-        await ws.send(json.dumps(preamble).encode("utf-8"))
+        try:
+            await ws.send(json.dumps(preamble).encode("utf-8"))
+        except websockets.ConnectionClosed:
+            pass  # closed right after the accept; the pumps below see the code
 
         loop = asyncio.get_running_loop()
         stdin_reader = asyncio.StreamReader()
@@ -132,13 +200,27 @@ async def _run(ws_url: str, token: str, preamble: dict) -> int:
                     data = await stdin_reader.read(65536)
                     if not data:
                         break
-                    await ws.send(data)
+                    if ws_closed.is_set():
+                        talking.set()
+                        continue  # only waiting for Mutagen to close the pipe
+                    try:
+                        await ws.send(data)
+                    except Exception as exc:  # noqa: BLE001
+                        sys.stderr.write(f"cinna-sync-ssh: stdin pump ended: {exc}\n")
+                        talking.set()
+                        # The close code is the other pump's to see.
+                        await ws_closed.wait()
             except Exception as exc:  # noqa: BLE001
                 sys.stderr.write(f"cinna-sync-ssh: stdin pump ended: {exc}\n")
 
         async def ws_to_stdout() -> None:
+            recorded = None
             try:
                 async for message in ws:
+                    now = time.monotonic()
+                    if recorded is None or now - recorded >= _RECORD_EVERY_SECONDS:
+                        recorded = now
+                        record_sync(agent_id)
                     if isinstance(message, str):
                         stdout_fd.write(message.encode("utf-8"))
                     else:
@@ -146,13 +228,19 @@ async def _run(ws_url: str, token: str, preamble: dict) -> int:
                     stdout_fd.flush()
             except Exception as exc:  # noqa: BLE001
                 sys.stderr.write(f"cinna-sync-ssh: ws pump ended: {exc}\n")
+            finally:
+                ws_closed.set()
 
+        ws_closed = asyncio.Event()
+        talking = asyncio.Event()
         pump_stdin = asyncio.create_task(stdin_to_ws())
         pump_out = asyncio.create_task(ws_to_stdout())
 
         done, pending = await asyncio.wait(
             [pump_stdin, pump_out], return_when=asyncio.FIRST_COMPLETED
         )
+        if pump_out in done and ws.close_code in (CLOSE_IDLE, CLOSE_SUSPENDED):
+            await _pause_and_wait(agent_id, pump_stdin, talking)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -222,7 +310,7 @@ def main() -> None:
     preamble = {"remote_command": remote}
 
     try:
-        exit_code = asyncio.run(_run(ws_url, token, preamble))
+        exit_code = asyncio.run(_run(ws_url, token, preamble, agent_id))
     except KeyboardInterrupt:
         exit_code = 130
     sys.exit(exit_code)

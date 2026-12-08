@@ -19,6 +19,7 @@ from cinna.client import PlatformClient
 from cinna.config import CinnaConfig, save_config
 from cinna.errors import MutagenNotFoundError, MutagenVersionMismatchError
 from cinna import console
+from cinna.mutagen_names import MUTAGEN_BIN_ENV, mutagen_binary  # noqa: F401 — re-exported
 
 logger = logging.getLogger("cinna.mutagen_runtime")
 
@@ -34,20 +35,6 @@ class RequiredMutagen:
     version: str
     agent_sha256: str
     platform_api_version: str
-
-
-MUTAGEN_BIN_ENV = "CINNA_MUTAGEN_BIN"
-
-
-def mutagen_binary() -> str:
-    """The ``mutagen`` executable every subprocess call uses.
-
-    ``CINNA_MUTAGEN_BIN`` (an absolute path) wins over the ``PATH`` lookup —
-    Cinna Desktop ships its own pinned Mutagen next to cinna-cli and points the
-    CLI at it without touching the user's PATH. Unset → plain ``mutagen``.
-    """
-    override = os.environ.get(MUTAGEN_BIN_ENV, "").strip()
-    return override or "mutagen"
 
 
 def detect_local_mutagen() -> InstalledMutagen | None:

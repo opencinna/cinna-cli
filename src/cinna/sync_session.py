@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import click
 
@@ -27,40 +27,16 @@ from cinna.config import (
     upsert_agent_registry,
     workspace_dir,
 )
-from cinna import console
-from cinna.mutagen_runtime import mutagen_binary
+from cinna import console, sync_scope, sync_state
+from cinna.mutagen_names import (  # session_name is re-exported
+    MUTAGEN_BIN_ENV,
+    has_saved_session,
+    mutagen_binary,
+    session_name,
+)
+from cinna.sync_scope import MAX_FILE_SIZE, NEVER_SYNC, Scope, human_size
 
 logger = logging.getLogger("cinna.sync_session")
-
-
-# Never synced, whatever the agent. Passed as ``--ignore`` flags at session
-# creation: Mutagen does not read a ``mutagen.yml`` from the working directory
-# (docs/mutagen_capabilities.md §5). A leading slash means the workspace root
-# only, a trailing one directories only.
-NEVER_SYNC = (
-    # Backend-managed, regenerated remotely on every env (re)start. Read it with
-    # `cinna exec` rather than syncing it.
-    "/credentials/",
-    "__pycache__/",
-    "node_modules/",
-    ".venv/",
-    ".cinna/",
-    ".mypy_cache/",
-    ".pytest_cache/",
-    ".DS_Store",
-)
-
-
-def never_synced(path: str, is_dir: bool) -> bool:
-    """Whether ``path`` (relative to ``workspace/``) falls under ``NEVER_SYNC``."""
-    parts = PurePosixPath(path).parts
-    for pattern in NEVER_SYNC:
-        name = pattern.strip("/")
-        for i, part in enumerate(parts[:1] if pattern.startswith("/") else parts):
-            directory = is_dir or i < len(parts) - 1
-            if part == name and (directory or not pattern.endswith("/")):
-                return True
-    return False
 
 
 @dataclass
@@ -76,12 +52,6 @@ class SyncStatus:
     @property
     def exists(self) -> bool:
         return self.state != "missing"
-
-
-def session_name(agent_id: str) -> str:
-    """Stable session label — one Mutagen session per agent."""
-    short = agent_id.replace("-", "")[:8]
-    return f"cinna-{short}"
 
 
 MUTAGEN_SSH_DIR = GLOBAL_STATE_DIR / "mutagen-ssh"
@@ -101,19 +71,27 @@ def _ensure_ssh_shim_dir() -> Path:
     MUTAGEN_SSH_DIR.mkdir(parents=True, exist_ok=True)
     wrapper = MUTAGEN_SSH_DIR / "ssh"
 
+    # The shim runs `mutagen sync pause`, but in the daemon's environment, which
+    # may have neither our PATH nor CINNA_MUTAGEN_BIN.
+    mutagen = shutil.which(mutagen_binary())
+    export = f"export {MUTAGEN_BIN_ENV}={shlex.quote(mutagen)}\n" if mutagen else ""
     shim_bin = shutil.which("cinna-sync-ssh")
     if shim_bin:
-        script = f'#!/usr/bin/env bash\nexec {shlex.quote(shim_bin)} "$@"\n'
+        script = f'#!/usr/bin/env bash\n{export}exec {shlex.quote(shim_bin)} "$@"\n'
     else:
         # Dev / broken-packaging fallback: invoke the module directly with
         # whichever interpreter is running the current cinna command.
         script = (
-            f'#!/usr/bin/env bash\n'
+            f'#!/usr/bin/env bash\n{export}'
             f'exec {shlex.quote(sys.executable)} -m cinna.sync_ssh_shim "$@"\n'
         )
 
-    wrapper.write_text(script)
-    wrapper.chmod(0o755)
+    if not wrapper.is_file() or wrapper.read_text() != script:
+        # Replaced in one step: the daemon may be starting it right now.
+        tmp = wrapper.with_name(f"ssh.{os.getpid()}.tmp")
+        tmp.write_text(script)
+        tmp.chmod(0o755)
+        tmp.replace(wrapper)
     return MUTAGEN_SSH_DIR
 
 
@@ -186,6 +164,7 @@ def _looks_like_stale_daemon_error(stderr: str) -> bool:
 _AGENT_ENV_WAKING_MARKERS = (
     "received 1013",
     "(try again later)",
+    "received 4409",  # suspended again between our wake and the connection
 )
 
 
@@ -257,13 +236,15 @@ def _find_session(config: CinnaConfig) -> dict | None:
     return next(iter(_named_sessions(config)), None)
 
 
-def start(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
-    """Create or resume the per-agent Mutagen sync session.
+def _session_root(session: dict, default: Path) -> Path:
+    """The agent folder the session syncs, which may not be the current one."""
+    local = _local_dir(session)
+    return local.parent if local.name == "workspace" else default
 
-    No-ops when a session already exists — callers see a friendly message.
-    """
-    # Make sure the SSH shim knows how to resolve this agent's credentials
-    # even if the daemon was started earlier for a different agent.
+
+def _register(config: CinnaConfig, workspace_root: Path) -> None:
+    """Let the SSH shim resolve this agent's credentials, even under a daemon
+    started earlier for a different agent."""
     upsert_agent_registry(
         config.agent_id,
         config.platform_url,
@@ -272,69 +253,269 @@ def start(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
         frontend_url=config.frontend_url,
     )
 
-    ensure_daemon_running(config)
 
-    # Foreground-sync model: every `cinna sync start` owns a fresh session for
-    # its lifetime. If a same-named session is already present — either from a
-    # crashed previous run or a parallel terminal — we terminate it first so
-    # there's exactly one owner. Other terminals wanting to observe can use
-    # `cinna sync status`.
-    #
-    # One created without the ignore list is replaced by the migration instead,
-    # which flushes first and refuses when it cannot.
-    if any(not has_never_sync(s) for s in _named_sessions(config)):
-        migrate_session(config)
-        migrated = _find_session(config)
-        if migrated and _same_dir(_local_dir(migrated), workspace_dir(workspace_root)):
-            return _to_status(config, migrated)
+def locked(config: CinnaConfig):
+    """One command at a time may create, resume or replace this agent's session."""
+    return sync_state.session_lock(
+        config.agent_id,
+        on_wait=lambda: console.status("Waiting for another cinna command on this agent…"),
+    )
 
-    existing = _find_session(config)
-    if existing is not None:
-        logger.info("Terminating pre-existing session %s before creating fresh one", existing.get("name"))
-        _run_mutagen(["sync", "terminate", session_name(config.agent_id)], config)
 
-    _create_session(config, workspace_root)
-    finish_credentials_cleanup(config, workspace_root)
-    return status(config)
+def wake(config: CinnaConfig, workspace_root: Path | None = None) -> None:
+    """Start the agent's environment and wait for it. The tunnel of a client that
+    can pause never does that, so every command that needs it calls this first.
+
+    An expired token is re-minted through the account, as in ``heal_session``. A
+    server without the route (404) wakes on connect, as it always did.
+    """
+    from cinna.client import PlatformClient
+    from cinna.errors import AuthenticationError, PlatformError
+
+    def call() -> None:
+        with PlatformClient(config) as client:
+            if not client.wake(config.agent_id):
+                logger.info("no wake route on this server; the tunnel wakes it")
+
+    try:
+        call()
+    except (AuthenticationError, PlatformError) as exc:
+        refused = isinstance(exc, AuthenticationError) or exc.status_code == 403
+        if not refused or not _remint(config, workspace_root):
+            raise
+        call()
+
+
+def _remint(config: CinnaConfig, workspace_root: Path | None) -> bool:
+    """New CLI token through the account workspace above, put into ``config``."""
+    if workspace_root is None:
+        return False
+    from cinna.config import load_config
+    from cinna.doctor import _account_root_for, _make_remint
+
+    if _account_root_for(workspace_root) is None:
+        return False
+    logger.info("token refused for %s; re-minting", config.agent_id)
+    _make_remint(config.agent_id, workspace_root)()
+    config.cli_token = load_config(workspace_root).cli_token
+    return True
+
+
+def start(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
+    """The session for an open ``cinna dev``, which owns it until it exits.
+
+    A session on this folder is taken over, so edits made while it was paused
+    sync as plain changes. It is reconnected, because the tunnel tells core
+    "foreground" only when it opens. One that is halted, or on another folder, is
+    replaced by a fresh one.
+    """
+    sync_state.mark_foreground(config.agent_id)
+    try:
+        with locked(config):
+            _register(config, workspace_root)
+            wake(config, workspace_root)
+            ensure_daemon_running(config)
+            sessions = _named_sessions(config)
+            if any(not has_never_sync(s) for s in sessions):
+                migrate_session(config)
+                migrated = _find_session(config)
+                if migrated and _same_dir(_local_dir(migrated), workspace_dir(workspace_root)):
+                    return _to_status(config, migrated)
+                sessions = _named_sessions(config)
+            here = [
+                s
+                for s in sessions
+                if _same_dir(_local_dir(s), workspace_dir(workspace_root))
+                and not (s.get("status") or "").lower().startswith("halted")
+            ]
+            if sessions and len(here) == len(sessions):
+                _run_mutagen(["sync", "pause", session_name(config.agent_id)], config)
+                _ensure_locked(config, workspace_root)
+                return status(config)
+            if sessions:
+                logger.info("Terminating pre-existing session before creating a fresh one")
+                _run_mutagen(["sync", "terminate", session_name(config.agent_id)], config)
+            _ensure_locked(config, workspace_root)
+            return status(config)
+    except BaseException:
+        sync_state.clear_foreground(config.agent_id)
+        raise
 
 
 def ensure_session(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
-    """Ensure a sync session exists WITHOUT terminating an existing one.
+    """A running session with the current scope, reusing the one that exists.
 
-    The headless counterpart to ``start()``: used by the one-shot ``cinna sync
-    push`` / ``pull`` verbs so a scripted builder gets a session in the daemon
-    (creating it only if missing) and reuses a live ``cinna dev`` session rather
-    than killing it. The session persists in the daemon after the command exits,
-    so subsequent edits keep syncing until ``cinna dev`` or ``cinna disconnect``.
-
-    The one exception is a session created without the ignore list: it is
-    replaced once (``migrate_session``).
+    Wakes the environment, then creates the session if there is none, resumes a
+    paused one, and replaces one whose scope is out of date (``migrate_session``),
+    at most once per call. The session stays in the daemon after the command
+    exits, until it is idle and pauses itself.
     """
-    upsert_agent_registry(
-        config.agent_id,
-        config.platform_url,
-        config.cli_token,
-        workspace_root,
-        frontend_url=config.frontend_url,
-    )
-    ensure_daemon_running(config)
-
-    sessions = _named_sessions(config)
-    if any(not has_never_sync(s) for s in sessions):
-        migrate_session(config)
-        return status(config)
-
-    if not sessions:
-        _create_session(config, workspace_root)
-    finish_credentials_cleanup(config, workspace_root)
+    with locked(config):
+        _register(config, workspace_root)
+        wake(config, workspace_root)
+        ensure_daemon_running(config)
+        _ensure_locked(config, workspace_root)
     return status(config)
 
 
-def _create_session(config: CinnaConfig, workspace_root: Path) -> None:
-    """Create the per-agent Mutagen session (caller handles pre-existing ones).
+def _ensure_locked(config: CinnaConfig, workspace_root: Path) -> None:
+    sessions = _named_sessions(config)
+    if any(not has_never_sync(s) for s in sessions):
+        migrate_session(config)
+        return
+    if not sessions:
+        _check_sizes(config, workspace_root)
+        _create_session(config, workspace_root)
+        finish_credentials_cleanup(config, workspace_root)
+        return
 
-    Shared by ``start()`` (which terminates any existing session first) and
-    ``ensure_session()`` (which only creates when missing). Retries transparently
+    root = _session_root(sessions[0], workspace_root)
+    if any(s.get("paused") for s in sessions):
+        _check_sizes(config, root)
+        _resume(config)
+    duplicates = len(sessions) > 1 and all(
+        _same_dir(_local_dir(s), _local_dir(sessions[0])) for s in sessions
+    )
+    wanted = sync_scope.load(root).digest
+    if duplicates or any(scope_label(s) != wanted for s in sessions):
+        migrate_session(config)
+    else:
+        finish_credentials_cleanup(config, root)
+
+
+def _resume(config: CinnaConfig) -> None:
+    result = _run_mutagen(["sync", "resume", session_name(config.agent_id)], config)
+    if result.returncode != 0:
+        # Not fatal here: the flush that follows reconnects or explains.
+        logger.info("sync resume: %s", (result.stderr or "").strip())
+
+
+def sync_now(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
+    """Wake, resume (or create, or re-scope) and flush: after this the container
+    has the local edits, or an exception says why not."""
+    ensure_session(config, workspace_root)
+    return flush(config, workspace_root=workspace_root)
+
+
+def sync_before_run(config: CinnaConfig, workspace_root: Path) -> None:
+    """What ``exec`` and ``chat`` do first: never run old code silently.
+
+    Only when this machine has a session for the agent; otherwise Mutagen is not
+    touched at all. A sync that fails raises. Conflicts only warn. Everything
+    goes to stderr.
+    """
+    if not has_saved_session(config.agent_id):
+        return
+    with console.to_stderr():
+        try:
+            if not _has_session(config):
+                return
+            st = sync_now(config, workspace_root)
+        except (click.ClickException, OSError) as exc:
+            from cinna.errors import EXIT_ERROR, CinnaExit
+
+            detail = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
+            raise CinnaExit(
+                getattr(exc, "exit_code", EXIT_ERROR) or EXIT_ERROR,
+                getattr(exc, "code", None) or "sync_failed",
+                f"Your local edits could not be synced, so nothing was run: {detail}\n"
+                "Pass --no-sync to run what the container has.",
+            ) from exc
+        if st.conflict_count:
+            console.warn(
+                f"{st.conflict_count} sync conflict(s): those files run in the "
+                "container's version. See 'cinna sync conflicts'."
+            )
+
+
+def _has_session(config: CinnaConfig) -> bool:
+    sessions = query_sessions(config)
+    if sessions is None:
+        raise click.ClickException("the Mutagen daemon did not answer")
+    return any(s.get("name") == session_name(config.agent_id) for s in sessions)
+
+
+# ─── size guard ────────────────────────────────────────────────────────────
+
+
+def _check_sizes(config: CinnaConfig, workspace_root: Path) -> None:
+    """Decide which paths are too big to sync live, before a session is created or
+    resumed. Not while one runs: that would cost a request per command."""
+    held = measure_held(config, workspace_root)
+    if held is None:
+        console.warn(
+            "Folder sizes could not be checked, so a very large folder would sync "
+            "too. Details are in cinna.log."
+        )
+        held = [h for h in sync_scope.load_held(workspace_root) if not h.is_file]
+    scope = sync_scope.load(workspace_root)
+    for text in scope.warnings:
+        console.warn(text)
+    scope = Scope(scope.rules, held)
+    scope = Scope(
+        scope.rules, [*scope.held, *sync_scope.big_local_files(workspace_root, Scope(scope.rules, held))]
+    )
+    sync_scope.save_held(workspace_root, scope.held)
+    report_held(scope)
+
+
+def measure_held(
+    config: CinnaConfig, workspace_root: Path, rules: dict[str, str] | None = None
+) -> list[sync_scope.Held] | None:
+    """The size guard's verdict from core's folder sizes; None when unavailable."""
+    from cinna.client import PlatformClient
+
+    if rules is None:
+        rules = sync_scope.load(workspace_root).rules
+    exclude = Scope(rules).excludes()
+    try:
+        with PlatformClient(config) as client:
+
+            def list_dir(path: str):
+                data = client.list_workspace(config.agent_id, path, exclude=exclude)
+                return data.get("entries") or [], bool(data.get("truncated"))
+
+            return sync_scope.choose_held(
+                rules, sync_scope.load_held(workspace_root), list_dir
+            )
+    except Exception as exc:  # noqa: BLE001 — the guard must never block a sync
+        logger.warning("size guard skipped: %s", exc)
+        return None
+
+
+def report_held(scope: Scope) -> None:
+    for h in scope.held:
+        if h.is_file:
+            console.warn(
+                f"Not synced: {h.path} ({human_size(h.size)}). Single files over "
+                f"{human_size(MAX_FILE_SIZE)} never sync live; use 'cinna sync get' / 'put'."
+            )
+        else:
+            console.warn(
+                f"Held back: {h.path}/ is {human_size(h.size)}, so it does not sync "
+                f"live. Include it with 'cinna sync scope --auto {shlex.quote(h.path + '/')}'."
+            )
+
+
+SCOPE_LABEL = "cinna-scope"
+
+
+def scope_label(session: dict) -> str | None:
+    """The digest of the scope the session was created with."""
+    return (session.get("labels") or {}).get(SCOPE_LABEL)
+
+
+def _ignore_flag(pattern: str) -> str:
+    """Mutagen reads the value of ``--ignore`` as a CSV record."""
+    if any(c in pattern for c in ',"\r\n'):
+        pattern = '"' + pattern.replace('"', '""') + '"'
+    return f"--ignore={pattern}"
+
+
+def _create_session(config: CinnaConfig, workspace_root: Path) -> None:
+    """Create the per-agent Mutagen session with the folder's current scope.
+
+    The caller holds the lock and handles pre-existing sessions. Retries transparently
     on a stale daemon (refresh SSH env) and on an agent env that is still waking.
     """
     local_path = workspace_dir(workspace_root)
@@ -348,14 +529,17 @@ def _create_session(config: CinnaConfig, workspace_root: Path) -> None:
     # resolves this path absolutely — not relative to its cwd.
     remote_url = f"cinna@cinna-agent-{config.agent_id}:/app/workspace"
 
+    scope = sync_scope.load(workspace_root)
     args = [
         "sync",
         "create",
         "--name",
         session_name(config.agent_id),
+        f"--label={SCOPE_LABEL}={scope.digest}",
         "--sync-mode=two-way-safe",
         "--ignore-vcs",
-        *(f"--ignore={pattern}" for pattern in NEVER_SYNC),
+        f"--max-staging-file-size={MAX_FILE_SIZE}",
+        *(_ignore_flag(pattern) for pattern in scope.patterns),
         str(local_path),
         remote_url,
     ]
@@ -456,22 +640,14 @@ def reconnect(config: CinnaConfig, timeout: float = RECONNECT_TIMEOUT) -> SyncSt
 def heal_session(config: CinnaConfig, workspace_root: Path | None) -> tuple[SyncStatus, CinnaConfig]:
     """Reconnect the session; re-mint an expired token through the account when needed.
 
-    Returns ``(status, config)`` — the config is reloaded when its token was
-    re-minted. A standalone workspace (no account above it) is never touched
+    Returns ``(status, config)``; a re-minted token is put into ``config``. A standalone workspace (no account above it) is never touched
     beyond the reconnect: its token comes from a pasted setup token.
     """
     state = reconnect(config)
-    if state.state == "connected" or not _auth_refused(state) or workspace_root is None:
+    if state.state == "connected" or not _auth_refused(state):
         return state, config
-    from cinna.doctor import _account_root_for, _make_remint
-
-    if _account_root_for(workspace_root) is None:
+    if not _remint(config, workspace_root):
         return state, config
-    logger.info("sync tunnel refused the token for %s; re-minting", config.agent_id)
-    _make_remint(config.agent_id, workspace_root)()
-    from cinna.config import load_config
-
-    config = load_config(workspace_root)
     return reconnect(config), config
 
 
@@ -492,12 +668,19 @@ def flush(
     is reconnected — and, given ``workspace_root`` of an account-managed
     workspace, its expired token re-minted — and the flush retried once.
 
+    A pause that lands late (the shim's, after our resume) is undone once.
+
     ``strict`` raises on every non-zero exit, conflicts or not: the caller needs
     proof that a cycle completed.
     """
     result = _run_mutagen(
         ["sync", "flush", session_name(config.agent_id)], config
     )
+    if result.returncode != 0 and status(config).state == "paused":
+        logger.info("sync flush: the session was paused meanwhile; resuming once")
+        wake(config, workspace_root)
+        _resume(config)
+        result = _run_mutagen(["sync", "flush", session_name(config.agent_id)], config)
     if result.returncode != 0 and any(
         marker in (result.stderr or "") for marker in _RECONNECTABLE_FLUSH_ERRORS
     ):
@@ -520,19 +703,27 @@ def flush(
             raise click.ClickException(
                 f"Sync flush failed:\n{stderr or result.stdout.strip()}"
             )
+    else:
+        sync_state.record_sync(config.agent_id)
     return status(config)
 
 
-# ─── moving sessions created without NEVER_SYNC onto it ────────────────────
+# ─── replacing a session whose ignore list is out of date ──────────────────
 #
-# Up to 0.8.0 the ignore list was never applied, so `credentials/`, caches and
+# Ignores are fixed when a session is created, so a changed scope needs a new
+# session. Up to 0.8.0 the ignore list was never applied, so `credentials/`, caches and
 # dependency folders synced both ways. While such a session exists, deleting one
 # of those folders locally deletes it in the container.
 
 
 def has_never_sync(session: dict) -> bool:
-    """Whether the session was created with the whole ``NEVER_SYNC`` list."""
-    return set(NEVER_SYNC) <= set((session.get("ignore") or {}).get("paths") or [])
+    """Whether the session was created with the whole ``NEVER_SYNC`` list, with no
+    re-include after it."""
+    return sync_scope.has_whole_never_list(session_patterns(session))
+
+
+def session_patterns(session: dict) -> list[str]:
+    return (session.get("ignore") or {}).get("paths") or []
 
 
 def _same_dir(a: Path, b: Path) -> bool:
@@ -563,16 +754,17 @@ def query_sessions(config: CinnaConfig) -> list[dict] | None:
     return sessions
 
 
-def sessions_carrying_credentials(
-    config: CinnaConfig, folder: Path, sessions: list[dict]
+def sessions_carrying(
+    config: CinnaConfig, folder: Path, sessions: list[dict], covers
 ) -> list[dict]:
     """Sessions through which deleting ``folder`` could reach a container.
 
-    ``folder`` is ``<root>/workspace/credentials``. Counted whatever their state,
-    since a paused or halted session applies the deletion once resumed: this
-    agent's sessions without ``/credentials/`` in their ignores, and any session
+    ``folder`` is inside ``<root>/workspace``. ``covers(patterns)`` says whether an
+    ignore list keeps it out of a sync rooted at ``workspace/``. Counted whatever
+    their state, since a paused or halted session applies the deletion once
+    resumed: this agent's sessions whose list does not cover it, and any session
     with a local root at, above or inside the folder, except one rooted at
-    ``workspace/`` that has it (the pattern is anchored to the session's root).
+    ``workspace/`` that does (patterns are anchored to the session's root).
     """
 
     def norm(path: Path) -> Path:
@@ -580,14 +772,12 @@ def sessions_carrying_credentials(
         return Path(str(path.resolve()).casefold())
 
     target = norm(folder)
+    root = next((p for p in folder.parents if p.name == "workspace"), folder.parent)
     host = f"cinna-agent-{config.agent_id}"
     found = []
     for s in sessions:
         ends = [s.get("alpha") or {}, s.get("beta") or {}]
-        patterns = (s.get("ignore") or {}).get("paths") or []
-        ignored = NEVER_SYNC[0] in patterns and not any(
-            p.startswith("!") for p in patterns
-        )
+        ignored = covers(session_patterns(s))
         ours = s.get("name") == session_name(config.agent_id) or any(
             e.get("host") == host for e in ends
         )
@@ -597,9 +787,16 @@ def sessions_carrying_credentials(
             if e.get("path") and e.get("protocol", "local") == "local"
         ]
         near = [r for r in roots if r == target or r in target.parents or target in r.parents]
-        if (ours and not ignored) or any(not ignored or r != target.parent for r in near):
+        if (ours and not ignored) or any(not ignored or r != norm(root) for r in near):
             found.append(s)
     return found
+
+
+def sessions_carrying_credentials(
+    config: CinnaConfig, folder: Path, sessions: list[dict]
+) -> list[dict]:
+    """``sessions_carrying`` for ``<root>/workspace/credentials``."""
+    return sessions_carrying(config, folder, sessions, sync_scope.keeps_credentials_out)
 
 
 def _cleanup_marker(workspace_root: Path) -> Path:
@@ -669,8 +866,8 @@ def _unsynced_credentials(session: dict) -> list[str]:
 
 def _not_settled(config: CinnaConfig, reason: str) -> click.ClickException:
     return click.ClickException(
-        f"Sync session {session_name(config.agent_id)} must be replaced (it also "
-        f"syncs credentials/ and caches), but it could not finish syncing first: "
+        f"Sync session {session_name(config.agent_id)} must be replaced (what it "
+        f"syncs is out of date), but it could not finish syncing first: "
         f"{reason}\nNothing was changed. Retry once the agent's environment is "
         "running; 'cinna doctor' clears a session that cannot recover."
     )
@@ -686,14 +883,25 @@ def _require_syncable(config: CinnaConfig, sessions: list[dict]) -> None:
 
 
 def migrate_session(config: CinnaConfig) -> None:
-    """Replace this agent's session(s) with one that carries ``NEVER_SYNC``.
+    """Replace this agent's session(s) with one that has the current scope.
 
     Flush, terminate, create, read the ignores back, and only then remove the
     local ``credentials/``. Anything short of a settled flush raises with the old
     session untouched. Open conflicts do not block: both sides keep their copy
     and the new session reports them again. Works on the session's own local
     folder, which may not be the one the command runs in.
+
+    The new session has no history: a path it now covers that exists on one side
+    is copied, one that differs becomes a conflict, and nothing is deleted. A path
+    it no longer covers stays as it is on both sides.
+
+    A paused session with the ``NEVER_SYNC`` list must be resumed by the caller.
     """
+    with locked(config):
+        _migrate_locked(config)
+
+
+def _migrate_locked(config: CinnaConfig) -> None:
     old = _named_sessions(config)
     if not old:
         return
@@ -706,7 +914,11 @@ def migrate_session(config: CinnaConfig) -> None:
     workspace_root = local.parent
     ids = {s.get("identifier") for s in old}
 
-    console.status("Replacing the sync session: credentials/ and caches stop syncing...")
+    narrowed = any(not has_never_sync(s) for s in old)
+    console.status(
+        "Replacing the sync session: "
+        + ("credentials/ and caches stop syncing..." if narrowed else "its scope changed...")
+    )
     for _ in range(3):
         # A folder that is the same before and after the flush was synced whole.
         before = credentials_fingerprint(workspace_root)
@@ -740,6 +952,9 @@ def migrate_session(config: CinnaConfig) -> None:
         else:
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(json.dumps({"fingerprint": fingerprint}))
+
+    if narrowed:
+        _check_sizes(config, workspace_root)
 
     # By identifier: a same-named session created meanwhile is not ours to end.
     result = _run_mutagen(["sync", "terminate", *sorted(ids)], config)
@@ -796,33 +1011,38 @@ def finish_credentials_cleanup(config: CinnaConfig, workspace_root: Path) -> Non
     )
 
 
-def clone_can_skip_never_synced(config: CinnaConfig, workspace_root: Path) -> bool:
-    """Whether the initial clone may leave ``NEVER_SYNC`` paths out.
+def clone_patterns(config: CinnaConfig, workspace_root: Path, scope: Scope) -> list[str]:
+    """What the first clone may leave out.
 
-    A leftover session without the list on this same folder would read the
-    missing paths as local deletions and delete them in the container. When the
-    local folder is gone or empty there is nothing left to flush, so that session
-    is terminated (which deletes nothing on either side). Otherwise, or when the
-    daemon cannot be asked, the answer is no and the clone extracts everything.
+    Normally everything outside the scope. But a leftover session on this same
+    folder would read a path it syncs, and that is now missing, as a local
+    deletion and delete it in the container. When the local folder is gone or
+    empty there is nothing left to flush, so that session is terminated (which
+    deletes nothing on either side). Otherwise the clone leaves out only what the
+    session ignores, and everything is extracted when the daemon cannot be asked.
     """
     local = workspace_dir(workspace_root)
     sessions = query_sessions(config)
     if sessions is None:
-        return False
+        return []
     stale = [
-        s for s in sessions if _same_dir(_local_dir(s), local) and not has_never_sync(s)
+        s
+        for s in sessions
+        if _same_dir(_local_dir(s), local) and scope_label(s) != scope.digest
     ]
     if not stale:
-        return True
-    if local.is_dir() and any(local.iterdir()):
-        return False
-    ids = [s["identifier"] for s in stale]
-    return _run_mutagen(["sync", "terminate", *ids], config).returncode == 0
+        return scope.patterns
+    if not (local.is_dir() and any(local.iterdir())):
+        ids = [s["identifier"] for s in stale]
+        if _run_mutagen(["sync", "terminate", *ids], config).returncode == 0:
+            return scope.patterns
+    return session_patterns(stale[0]) if len(stale) == 1 else []
 
 
 def stop(config: CinnaConfig) -> None:
     """Terminate the per-agent Mutagen session (daemon stays up)."""
-    _run_mutagen(["sync", "terminate", session_name(config.agent_id)], config)
+    with locked(config):
+        _run_mutagen(["sync", "terminate", session_name(config.agent_id)], config)
 
 
 def list_all_sessions(config: CinnaConfig) -> list[dict]:
@@ -877,9 +1097,12 @@ def run_foreground(config: CinnaConfig, workspace_root: Path) -> int:
     except KeyboardInterrupt:
         rc = 0
     finally:
-        # Terminate the Mutagen session — sync does not outlive the TUI.
+        # Terminate the Mutagen session — sync does not outlive the TUI, unless
+        # another `cinna dev` took it over.
+        sync_state.clear_foreground(config.agent_id)
         try:
-            stop(config)
+            if not sync_state.is_foreground(config.agent_id):
+                stop(config)
         except Exception as exc:
             logger.debug("sync stop on foreground exit failed: %s", exc)
     return rc
