@@ -1760,9 +1760,7 @@ def run_agent_unsync(agent_ref: str, delete_files: bool = False, yes: bool = Fal
         # The lock keeps another command from creating a session in between.
         with sync_session.locked(config):
             with console.spinner("Syncing local changes first..."):
-                sync_files.require_synced(config, child_root, clone)
-            sync_session.stop(config)
-            sync_files.require_no_session(config, child_root)
+                sync_files.detach_synced(config, child_root, clone)
             if workspace_dir(child_root).is_dir():
                 shutil.rmtree(workspace_dir(child_root))
     else:

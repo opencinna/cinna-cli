@@ -95,14 +95,31 @@ def is_foreground(agent_id: str) -> bool:
     """Whether a ``cinna dev`` is open for this agent, in any process."""
     if fcntl is None or not _path(agent_id, ".dev").is_file():
         return False
-    try:
-        with open(_path(agent_id, ".dev")) as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    except OSError:
-        return False
-    return False
+    for _ in range(5):
+        try:
+            with open(_path(agent_id, ".dev")) as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            time.sleep(0.01)  # it may be another probe, which is gone in a moment
+        except OSError:
+            return False
+    return True
+
+
+def set_wanted(agent_id: str, wanted: bool) -> None:
+    """Set while a session is being replaced. If that fails half-way, ``exec`` still
+    knows that this agent syncs here and does not run old code."""
+    path = _path(agent_id, ".wanted")
+    if wanted:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    else:
+        path.unlink(missing_ok=True)
+
+
+def is_wanted(agent_id: str) -> bool:
+    return _path(agent_id, ".wanted").exists()
 
 
 def record_sync(agent_id: str) -> None:

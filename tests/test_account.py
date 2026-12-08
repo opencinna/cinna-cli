@@ -1296,13 +1296,13 @@ def test_agent_unsync_delete_files(mock_stop, mock_client_cls, runner, account_r
     def refuse(*_a):
         raise CinnaExit(1, "unsynced_changes", "no")
 
-    monkeypatch.setattr(sync_files, "require_synced", refuse)
+    monkeypatch.setattr(sync_files, "detach_synced", refuse)
     result = runner.invoke(cli, [*args, "--yes"])
     assert result.exit_code == 1 and last(result)["code"] == "unsynced_changes"
     assert (ws / "workspace" / "main.py").exists() and (ws / ".cinna").exists()
     mock_stop.assert_not_called()
 
-    monkeypatch.setattr(sync_files, "require_synced", lambda *_a: None)
+    monkeypatch.setattr(sync_files, "detach_synced", lambda *_a: None)
     result = runner.invoke(cli, [*args, "--yes"])
     assert result.exit_code == 0, result.output
     assert last(result) == {"result": "ok", "agent_id": "agent-123", "deleted": True, "kept": ["notes.txt"]}

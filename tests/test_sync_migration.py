@@ -306,7 +306,7 @@ def test_symlinked_credentials_are_never_removed(fake, tmp_path):
     [
         ("credentials", True, True),
         ("./credentials/credentials.json", False, True),
-        ("credentials", False, False),
+        ("credentials", False, True),
         ("scripts/credentials/a.py", False, False),
         ("webapp/node_modules/x/index.js", False, True),
         ("scripts/__pycache__/", True, True),

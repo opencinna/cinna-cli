@@ -3509,7 +3509,7 @@ def _run_dev_session(favor_remote: bool) -> None:
         )
 
     sync_session.run_foreground(config, root)
-    console.status("Sync session terminated.")
+    console.status("Live sync stopped.")
 
 
 def _resolve_sync_target(agent_ref: str | None):
@@ -3912,7 +3912,15 @@ def _report_flush(st, winner: str) -> None:
     are exactly the edits that are not live. Leading with a green check there
     is how a push that changed nothing read as a success.
     """
+    unsynced = [
+        *sync_session.problem_paths(st.raw, "alpha", "Scan"),
+        *sync_session.problem_paths(st.raw, "beta", "Transition"),
+    ]
+    if unsynced:
+        console.warn(f"Not synced to the container: {', '.join(unsynced[:10])}")
     if not st.conflict_count:
+        if unsynced:
+            return
         console.status(f"Sync settled ({st.state}).")
         return
     note = " — your edits are NOT fully live" if winner == "local" else ""

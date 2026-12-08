@@ -392,6 +392,8 @@ def free_space(config: CinnaConfig, root: Path) -> dict:
     that exist or were changed only here are kept and listed.
     """
     ws = workspace_dir(root)
+    if not ws.is_dir():
+        raise CinnaExit(EXIT_ERROR, "workspace_missing", f"{ws} does not exist.")
     with sync_session.locked(config):
         if has_saved_session(config.agent_id):
             # Brings an older session onto the current scope first.
@@ -425,10 +427,14 @@ def free_space(config: CinnaConfig, root: Path) -> dict:
                 kept.append({"path": rel, "reason": "git tracks files in it"})
             else:
                 candidates += _files_below(root, top)
+        stats = _snapshot(candidates)
         verdicts = compare_with_container(config, root, candidates) if candidates else {}
         for path, verdict in verdicts.items():
             if verdict in _WHY:
                 kept.append({"path": path.relative_to(ws).as_posix(), "reason": _WHY[verdict]})
+                continue
+            if _snapshot([path]).get(path) != stats.get(path):
+                kept.append({"path": path.relative_to(ws).as_posix(), "reason": "changed meanwhile"})
                 continue
             size = path.stat().st_size
             path.unlink()
@@ -443,6 +449,17 @@ def free_space(config: CinnaConfig, root: Path) -> dict:
 
         ensure_workspace_dirs(ws)
     return {"freed_bytes": freed, "kept": kept}
+
+
+def _snapshot(files: list[Path]) -> dict[Path, tuple[int, int]]:
+    found = {}
+    for path in files:
+        try:
+            st = path.lstat()
+        except OSError:
+            continue
+        found[path] = (st.st_size, st.st_mtime_ns)
+    return found
 
 
 def _others(config: CinnaConfig, sessions: list[dict]) -> list[dict]:
@@ -496,11 +513,11 @@ def require_synced(config: CinnaConfig, root: Path, clone: Path) -> None:
         live = has_saved_session(config.agent_id) and sync_session._has_session(config)
         if live:
             st = sync_session.sync_now(config, root)
-            ends = [st.raw.get("alpha") or {}, st.raw.get("beta") or {}]
             problems = [
-                p.get("path") or "?"
-                for e in ends
-                for p in [*(e.get("scanProblems") or []), *(e.get("transitionProblems") or [])]
+                p
+                for side in ("alpha", "beta")
+                for kind in ("Scan", "Transition")
+                for p in sync_session.problem_paths(st.raw, side, kind)
             ]
             if st.conflict_count:
                 raise _unsynced(
@@ -535,6 +552,32 @@ def require_synced(config: CinnaConfig, root: Path, clone: Path) -> None:
         raise _unsynced(f"It could not be synced first: {exc}") from exc
 
 
+def detach_synced(config: CinnaConfig, root: Path, clone: Path) -> None:
+    """``require_synced``, then end the session, with proof that no file changed
+    here in between."""
+    ws = workspace_dir(root)
+
+    def look() -> dict:
+        return _snapshot(_files_below(root, ws)) if ws.is_dir() else {}
+
+    for _ in range(3):
+        before = look()
+        require_synced(config, root, clone)
+        if look() == before:
+            break
+    else:
+        raise _unsynced("Files in it keep changing.")
+    if any_saved_session():
+        # Paused first: if a file did change, the history is still there.
+        sync_session._run_mutagen(
+            ["sync", "pause", sync_session.session_name(config.agent_id)], config
+        )
+    if look() != before:
+        raise _unsynced("A file in it changed just now.")
+    sync_session.stop(config)
+    require_no_session(config, root)
+
+
 def require_no_session(config: CinnaConfig, root: Path) -> None:
     """Deleting the folder under any session, paused ones included, would empty
     the container. Called after the session was terminated."""
@@ -558,7 +601,8 @@ def delete_local_copy(root: Path, clone: Path) -> list[str]:
     (root / ".gitignore").unlink(missing_ok=True)
     if (clone / ".git").exists():
         result = subprocess.run(
-            ["git", "-C", str(clone), "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"],
+            ["git", "-C", str(clone), "status", "--porcelain", "-z", "--untracked-files=all",
+             "--ignored", "--no-renames"],
             capture_output=True, text=True,
         )
         changed = [e for e in result.stdout.split("\0") if e and not e.startswith(" D")]
@@ -569,4 +613,11 @@ def delete_local_copy(root: Path, clone: Path) -> list[str]:
             folder.rmdir()
         except OSError:
             pass
-    return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+    left = {
+        p.relative_to(clone).as_posix()
+        for folder in (root, clone)
+        if folder.is_dir()
+        for p in folder.iterdir()
+        if p.name != ".git" and p not in (root, *root.parents)
+    }
+    return sorted(left)

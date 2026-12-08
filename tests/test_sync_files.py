@@ -321,3 +321,41 @@ def test_a_session_that_survives_blocks_the_deletion(saved_session, sample_confi
     with pytest.raises(CinnaExit) as err:
         sync_files.require_no_session(sample_config, workspace_root)
     assert err.value.code == "session_active"
+
+
+def test_an_edit_during_unsync_keeps_the_copy(container, sample_config, workspace_root, monkeypatch):
+    ws = workspace_dir(workspace_root)
+    write(ws, "main.py", "code")
+    monkeypatch.setattr(sync_files, "require_synced", lambda *_a: write(ws, "main.py", os.urandom(9).hex()))
+    monkeypatch.setattr(sync_session, "stop", lambda _c: pytest.fail("session ended"))
+    with pytest.raises(CinnaExit) as err:
+        sync_files.detach_synced(sample_config, workspace_root, workspace_root)
+    assert err.value.code == "unsynced_changes"
+
+
+def test_delete_local_copy_keeps_git_ignored_files(tmp_path):
+    clone, root = tmp_path / "c", tmp_path / "c" / "sub"
+    write(root, "workspace/main.py", "x")
+    write(clone, ".gitignore", ".env\n")
+    for args in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", str(clone), *args], check=True)
+    write(clone, ".env", "1")
+    write(root, ".env", "2")
+    kept = sync_files.delete_local_copy(root, clone)
+    assert {".env", "sub/.env"} <= set(kept)
+    assert (clone / ".env").exists() and (root / ".env").exists()
+    assert not (root / "workspace").exists()
+
+
+def test_a_held_path_is_not_released_while_an_old_copy_is_here(sample_config, workspace_root):
+    from cinna import sync_scope
+    from cinna.sync_scope import Held
+
+    sync_scope.save_held(workspace_root, [Held("files/big", 300 * MB)])
+    write(workspace_dir(workspace_root), "files/big/stale", "x")
+    sync_session._check_sizes(sample_config, workspace_root)  # the container's is small now
+    assert [h.path for h in sync_scope.load_held(workspace_root)] == ["files/big"]
+    (workspace_dir(workspace_root) / "files/big/stale").unlink()
+    sync_session._check_sizes(sample_config, workspace_root)
+    assert sync_scope.load_held(workspace_root) == []

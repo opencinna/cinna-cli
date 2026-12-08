@@ -185,7 +185,7 @@ def tree(base: Path) -> dict[str, str]:
     return {
         p.relative_to(base).as_posix(): p.read_text()
         for p in sorted(base.rglob("*"))
-        if p.is_file() and p.name != "cinna-agent.json"
+        if p.is_file() and p.name not in ("cinna-agent.json", "root-id")
     }
 
 
@@ -369,9 +369,7 @@ def test_removing_the_local_copy_leaves_the_container_whole(world, monkeypatch):
     put(world.local, "late.py")
     before = {**tree(world.remote), "late.py": "x"}
     with sync_session.locked(world.config):
-        sync_files.require_synced(world.config, world.root, world.root)
-        sync_session.stop(world.config)
-        sync_files.require_no_session(world.config, world.root)
+        sync_files.detach_synced(world.config, world.root, world.root)
         shutil.rmtree(world.local)
     time.sleep(2)
     assert tree(world.remote) == before
@@ -391,3 +389,124 @@ def test_free_space_under_a_live_session_reaches_nothing(world, monkeypatch):
     world.sync()
     assert tree(world.remote) == before
     assert set(tree(world.local)) == {"main.py"}
+
+
+# ─── found by review: each of these lost or hid something ──────────────────
+
+
+@pytest.mark.parametrize("state", ["paused", "halted"])
+@pytest.mark.parametrize("entry", ["ensure", "start", "clone", "free_space"])
+def test_a_recreated_workspace_folder_deletes_nothing(world, state, entry, monkeypatch):
+    from cinna import sync_files
+    from cinna.sync import ensure_workspace_dirs
+
+    _compare_locally(world, monkeypatch)
+    for name in ("main.py", "scripts/a.py", ".env"):
+        put(world.remote, name)
+    world.sync()
+    before = tree(world.remote)
+    if state == "paused":
+        sync_session._run_mutagen(["sync", "pause", "--all"], world.config)
+    shutil.rmtree(world.local)
+    if state == "halted":
+        world.wait("halted-on-root-deletion", 40)
+    world.local.mkdir()
+    if entry == "clone":
+        sync_session.clone_patterns(world.config, world.root, sync_scope.Scope())
+    ensure_workspace_dirs(world.local)
+    put(world.local, "main.py")
+    if entry == "start":
+        sync_session.start(world.config, world.root)
+        sync_session.flush(world.config)
+    if entry == "free_space":
+        sync_files.free_space(world.config, world.root)
+    world.sync()
+    assert before.items() <= tree(world.remote).items()
+    assert (world.local / "scripts/a.py").exists()
+
+
+def test_a_session_on_another_folder_is_an_error(world, tmp_path):
+    from cinna.config import save_config
+
+    put(world.local, "main.py", "a")
+    world.sync()
+    other = tmp_path / "second"
+    save_config(world.config, other)
+    put(workspace_dir(other), "main.py", "b")
+    with pytest.raises(Exception, match="another folder"):
+        sync_now(world.config, other)
+    from cinna import sync_files
+
+    with pytest.raises(Exception, match="another folder"):
+        sync_files.require_synced(world.config, other, other)
+    assert len(world.sessions()) == 1 and (world.remote / "main.py").read_text() == "a"
+
+
+def test_exec_does_not_run_after_a_half_done_replacement(world, monkeypatch):
+    put(world.local, "main.py", "old")
+    world.sync()
+    put(world.local, "main.py", "new")
+    scope(world, on_request=["x/"])
+
+    def fail(*_a):
+        raise sync_session.click.ClickException("create failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(sync_session, "_create_session", fail)
+        for _ in range(2):
+            with pytest.raises(Exception, match="nothing was run"):
+                sync_session.sync_before_run(world.config, world.root)
+    sync_session.sync_before_run(world.config, world.root)
+    assert (world.remote / "main.py").read_text() == "new"
+    assert not sync_state.is_wanted(world.config.agent_id)
+
+
+def test_exec_stops_when_the_container_cannot_write(world):
+    put(world.local, "ro/a.py", "old")
+    world.sync()
+    (world.remote / "ro").chmod(0o555)
+    try:
+        put(world.local, "ro/a.py", "new")
+        with pytest.raises(Exception, match="could not write ro/a.py"):
+            sync_session.sync_before_run(world.config, world.root)
+    finally:
+        (world.remote / "ro").chmod(0o755)
+
+
+@pytest.mark.parametrize("suspended", [True, False])
+def test_quitting_cinna_dev_keeps_edits_that_wait(world, suspended, monkeypatch):
+    put(world.local, "a.py", "old")
+    sync_session.start(world.config, world.root)
+    sync_session.flush(world.config)
+
+    def tui(*_a):
+        if suspended:
+            world.core.suspended = True
+            world.core.close_tunnels(4409)
+            world.wait("paused")
+        put(world.local, "a.py", "new")
+        return 0
+
+    monkeypatch.setattr("cinna.sync_tui.run_tui", tui)
+    sync_session.run_foreground(world.config, world.root)
+    assert bool(world.sessions()) is suspended
+    if suspended:
+        sync_session.sync_before_run(world.config, world.root)
+    assert (world.remote / "a.py").read_text() == "new"
+
+
+def test_a_broken_manifest_keeps_the_running_scope(world, capsys):
+    scope(world, on_request=["files/archive/"])
+    put(world.local, "files/archive/private")
+    world.sync()
+    put(world.local, "cinna-agent.json", '{"sync": {"on_req')
+    world.sync()
+    assert not (world.remote / "files/archive/private").exists()
+    assert "keeps its scope" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_plain_file_named_credentials_does_not_sync(world):
+    put(world.local, "credentials")
+    put(world.local, "a.py")
+    world.sync()
+    assert set(tree(world.remote)) == {"a.py"}

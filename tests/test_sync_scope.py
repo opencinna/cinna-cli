@@ -25,7 +25,7 @@ API = "https://platform.example.com/api/v1/cli/agents/agent-123"
 def test_defaults_and_never_last():
     patterns = Scope({"app-data/memory": "auto"}).patterns
     assert patterns[:6] == [
-        "/app-data/*", "!/app-data/memory", "/databases", "/logs", "/uploads", ".git/",
+        "/app-data/*", "!/app-data/memory", "/databases", "/logs", "/uploads", "/credentials",
     ]
     assert patterns[-len(NEVER_SYNC):] == list(NEVER_SYNC)
     assert sync_scope.keeps_credentials_out(patterns)

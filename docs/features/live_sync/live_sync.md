@@ -177,11 +177,20 @@ authenticate the tunnel and auto-wake a suspended environment.
   silently.
 - **`exec` and `chat` never run old code silently.** When this machine has a sync
   session for the agent, they sync first, and a failed sync stops them. `--no-sync`
-  skips it. Open conflicts only warn (on stderr). Without a session Mutagen is not
+  skips it. So does a file the container could not write. Open conflicts only warn (on
+  stderr). Without a session Mutagen is not
   touched.
 - **The manifest only adjusts the defaults.** Paths are relative, without `..` or
   globs, and the most specific one wins. "Never" paths cannot be listed. One invalid
-  entry means the defaults apply, with a warning; never "sync everything".
+  entry means the defaults apply, with a warning; never "sync everything". A running
+  session keeps its scope until the manifest is valid again.
+- **A deleted or recreated `workspace/` never empties the container.** A session is tied
+  to the folder it was created on. If that folder was deleted, even if it exists again,
+  the next command starts a fresh session, which copies the files back.
+- **One folder per agent.** When the agent syncs from another folder, commands here
+  fail and name it. `cinna dev` moves the sync here.
+- **Quitting `cinna dev` loses nothing.** It syncs once more and ends the session. If
+  that is not possible (the container is suspended), the session stays paused.
 - **A scope change deletes nothing.** The old session is flushed and replaced. A path
   that stops syncing stays on both sides. A path that starts syncing is copied where
   it is missing, and becomes a conflict where both sides differ. So an old local copy
@@ -189,7 +198,8 @@ authenticate the tunnel and auto-wake a suspended environment.
 - **The size guard runs before a session is created or resumed.** It names the
   smallest path that explains the size and syncs the rest. A held-back folder is
   released only under 100 MB (a file under 50 MB), so hovering at the limit changes
-  nothing. A folder named under `auto` is included whatever its size; single files
+  nothing, and only once no old local copy is left, which would undo a cleanup in the
+  container. `free-space` removes such copies. A folder named under `auto` is included whatever its size; single files
   over 100 MB never sync live.
   - It does not watch a running session: a folder that grows meanwhile syncs until
     the next pause. If it grew while paused, the old session finishes syncing it once

@@ -37,8 +37,10 @@ NEVER_SYNC = (
     ".pytest_cache/",
     ".DS_Store",
 )
-# What ``--ignore-vcs`` adds, spelled out so that core's filter agrees.
-_VCS = (".git/", ".svn/", ".hg/", ".bzr/", "_darcs/")
+# What ``--ignore-vcs`` adds, spelled out so that core's filter agrees, and
+# ``credentials`` as a file or link, which ``/credentials/`` does not match. Not in
+# NEVER_SYNC: that list tells sessions from 0.8.0 and older apart.
+_VCS = ("/credentials", ".git/", ".svn/", ".hg/", ".bzr/", "_darcs/")
 ON_REQUEST = ("app-data", "logs", "databases", "uploads")
 
 MB = 1024 * 1024
@@ -463,6 +465,26 @@ def big_local_files(workspace_root: Path, scope: Scope) -> list[Held]:
             if size > limit and not scope.ignored(path, False):
                 found.append(Held(path, size, True))
     return found
+
+
+def keep_held_with_local_copy(
+    workspace_root: Path, measured: list[Held], previous: list[Held]
+) -> list[Held]:
+    """Do not release a path while an old copy of it is still here: the new session
+    would upload it and undo a cleanup in the container. A file that shrank here is
+    the user's own edit, so it is released."""
+    root = workspace_dir(workspace_root)
+
+    def stays(h: Held) -> bool:
+        path = root / h.path
+        if h.is_file:
+            return path.is_file() and path.stat().st_size >= RELEASE_FILE_SIZE
+        return any(files for _base, _dirs, files in os.walk(path))
+
+    def covered(h: Held) -> bool:
+        return any(h.path == m.path or h.path.startswith(m.path + "/") for m in measured)
+
+    return [*measured, *(h for h in previous if not covered(h) and stays(h))]
 
 
 def human_size(size: int) -> str:

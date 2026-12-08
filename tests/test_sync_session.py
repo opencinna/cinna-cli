@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 from cinna.sync_scope import Scope
 from cinna.sync_session import (
-    NEVER_SYNC,
     list_conflicts,
     session_name,
     _to_status,
@@ -565,8 +564,10 @@ def test_ensure_session_reuses_existing(
             "name": session_name(sample_config.agent_id),
             "ignore": {"paths": Scope().patterns},
             "labels": {"cinna-scope": Scope().digest},
+            "alpha": {"path": str(tmp_path / "workspace")},
         }
     ]
+    (tmp_path / "workspace").mkdir()
     ensure_session(sample_config, tmp_path)
     mock_create.assert_not_called()
 
@@ -620,7 +621,7 @@ def test_flush_reconnects_a_session_that_lost_its_environment(mock_find, mock_ru
     mock_find.side_effect = [_session("connecting-beta", _EOF_ERROR), _session("watching"), _session("watching")]
     st = flush(sample_config)
     assert st.state == "connected"
-    verbs = [c[0][0][:2] for c in mock_run.call_args_list]
+    verbs = [c[0][0][:2] for c in mock_run.call_args_list if c[0][0][1] != "list"]
     assert verbs == [["sync", "flush"], ["sync", "resume"], ["sync", "flush"]]
 
 

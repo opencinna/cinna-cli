@@ -74,8 +74,8 @@ child via `--agent`).
   per agent.
 - `start(config, workspace_root)` — the foreground owner. Sets the `cinna dev` marker,
   then takes over a session on this folder with a pause and resume, so that the new
-  tunnel announces `foreground`. A halted session, or one on another folder, is
-  terminated and created afresh.
+  tunnel announces `foreground`. A session on another or a replaced
+  folder is terminated and created afresh.
 - `ensure_session(config, workspace_root)` — the headless counterpart. Under
   `locked()`: `wake()`, then `_ensure_locked()` creates, resumes or re-scopes.
 - `sync_now()` — `ensure_session()` plus `flush()`. `sync_before_run()` wraps it for
@@ -257,6 +257,12 @@ child via `--agent`).
 
 ## Edge cases & guardrails (preserve these)
 
+- **Never resume or flush a session whose local folder was replaced.**
+  `_must_not_run()` compares the `cinna-root` label with `workspace/.cinna/root-id` <!-- nocheck -->
+  (never synced, gone with the folder) and counts halted sessions. Mutagen's own root
+  checks miss a folder that was recreated with a few subfolders.
+- **A half-done replacement leaves `~/.cinna/sync/<agent>.wanted`**, so that `exec` does
+  not read "no session" as "nothing to sync".
 - **Strip `MUTAGEN_PROMPTER` before running mutagen from the shim.** Mutagen sets it
   for its ssh child, and a `mutagen` that inherits it acts as a password prompter.
 - **The shim must not exit before the pause lands**, or Mutagen reconnects first. A
