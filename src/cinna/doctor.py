@@ -102,6 +102,7 @@ class SessionInfo:
     """A live ``cinna-*`` Mutagen session plus the agent/folder it belongs to."""
 
     name: str  # Mutagen session name (cinna-<short-id>)
+    identifier: str  # tells apart sessions that share a name
     agent: str  # agent display name
     folder: str  # workspace folder on disk
 
@@ -182,12 +183,19 @@ def _make_terminate(name: str, cfg: CinnaConfig) -> Callable[[], str]:
     return apply
 
 
+def _sid(session: dict) -> str:
+    """What tells this session apart from another of the same name."""
+    return session.get("identifier") or session["name"]
+
+
 def _make_stale_fix(
-    agent_id: str, session_to_kill: str | None, cfg: CinnaConfig
+    agent_id: str, sessions_to_kill: list[str], cfg: CinnaConfig
 ) -> Callable[[], str]:
     def apply() -> str:
         msgs: list[str] = []
-        if session_to_kill and sync_session.terminate_named(session_to_kill, cfg):
+        if sessions_to_kill and all(
+            [sync_session.terminate_named(i, cfg) for i in sessions_to_kill]
+        ):
             msgs.append("session terminated")
         remove_agent_registry(agent_id)
         msgs.append("registry entry removed")
@@ -196,10 +204,29 @@ def _make_stale_fix(
     return apply
 
 
-def _make_migrate(workspace_root: Path) -> Callable[[], str]:
+def _make_migrate(workspace_root: Path, identifier: str) -> Callable[[], str]:
     def apply() -> str:
         config = load_config(workspace_root)
-        if sync_session.status(config).state != "paused":
+        mine = [
+            x for x in sync_session.list_all_sessions(config) if _sid(x) == identifier
+        ]
+        if not mine:
+            return "session already gone"
+        # A paused sibling of the same name that could carry a deletion would be
+        # resumed along with this one: it has to be ended first.
+        unsafe = [
+            _sid(x)
+            for x in sync_session.list_all_sessions(config)
+            if x.get("name") == mine[0].get("name")
+            and x.get("paused")
+            and sync_session._why_not_resume(x)
+        ]
+        if unsafe:
+            return (
+                f"not replaced: session {', '.join(unsafe)} of the same name is paused and "
+                "could delete files in the container; end it first"
+            )
+        if not mine[0].get("paused"):
             sync_session.migrate_session(config)
             return "session replaced; credentials/ and caches no longer sync"
         try:
@@ -207,7 +234,7 @@ def _make_migrate(workspace_root: Path) -> Callable[[], str]:
             sync_session.migrate_session(config)
         except click.ClickException as exc:
             # Paused, it would stop every command for good. Ending it deletes nothing.
-            if not sync_session.terminate_named(sync_session.session_name(config.agent_id), config):
+            if not sync_session.terminate_named(identifier, config):
                 raise
             return (
                 f"could not be replaced ({exc.format_message().splitlines()[0]}), so it was "
@@ -269,7 +296,11 @@ def diagnose() -> list[Finding]:
     except Exception as exc:  # daemon down / mutagen missing — registry-only run
         logger.warning("Could not list Mutagen sessions: %s", exc)
         sessions = []
-    sessions_by_name = {s.get("name"): s for s in sessions if s.get("name")}
+    # Mutagen allows several sessions under one name; each is judged by its identifier.
+    sessions_by_name: dict[str, list[dict]] = {}
+    for s in sessions:
+        if s.get("name"):
+            sessions_by_name.setdefault(s["name"], []).append(s)
 
     token_statuses = _probe_token_statuses(entries) if entries else {}
 
@@ -281,7 +312,7 @@ def diagnose() -> list[Finding]:
         agent_id = entry["agent_id"]
         root = Path(entry.get("workspace_path", ""))
         sname = sync_session.session_name(agent_id)
-        session = sessions_by_name.get(sname)
+        named = sessions_by_name.get(sname, [])
         label = _label_for(entry)
 
         workspace_intact = (
@@ -296,33 +327,36 @@ def diagnose() -> list[Finding]:
             # 1–3: deleted folders, with or without a lingering session.
             claimed_sessions.add(sname)
             where = entry.get("workspace_path") or "?"
+            ids = [_sid(x) for x in named]
             findings.append(
                 Finding(
                     "stale_folder",
                     label,
                     f"workspace missing: {where}",
-                    "remove registry entry"
-                    + (" + terminate session" if session else ""),
-                    _make_stale_fix(agent_id, sname if session else None, cfg),
-                    session=sname if session else None,
+                    "remove registry entry" + (" + terminate session" if ids else ""),
+                    _make_stale_fix(agent_id, ids, cfg),
+                    session=", ".join(ids) or None,
                 )
             )
             continue
 
         # Workspace intact → inspect the session (if any) then the token.
-        if session is not None:
+        if named:
             claimed_sessions.add(sname)
+        for session in named:
+            sid = _sid(session)
+            tag = f" ({sid})" if len(named) > 1 else ""
             status = (session.get("status") or "").lower()
             beta_connected = bool((session.get("beta") or {}).get("connected"))
             if status == "halted-on-root-deletion":
                 findings.append(
                     Finding(
                         "zombie_session",
-                        label,
+                        label + tag,
                         "session halted — local workspace/ root was deleted",
                         "terminate session (cinna dev recreates it)",
-                        _make_terminate(sname, cfg),
-                        session=sname,
+                        _make_terminate(sid, cfg),
+                        session=sid,
                     )
                 )
             elif session.get("paused") and sync_session.has_never_sync(session):
@@ -331,11 +365,11 @@ def diagnose() -> list[Finding]:
                 findings.append(
                     Finding(
                         "dead_remote",
-                        label,
+                        label + tag,
                         f"paused session from an older cinna-cli: {reason}",
                         "terminate session (edits made while paused may become conflicts)",
-                        _make_terminate(sname, cfg),
-                        session=sname,
+                        _make_terminate(sid, cfg),
+                        session=sid,
                     )
                 )
             elif not session.get("paused") and (
@@ -347,12 +381,12 @@ def diagnose() -> list[Finding]:
                 findings.append(
                     Finding(
                         "dead_remote",
-                        label,
+                        label + tag,
                         "session can't reach the remote env "
                         f"(status: {status or 'unknown'})",
                         "terminate session",
-                        _make_terminate(sname, cfg),
-                        session=sname,
+                        _make_terminate(sid, cfg),
+                        session=sid,
                     )
                 )
             elif not status.startswith("halted") and not sync_session.has_never_sync(
@@ -363,11 +397,11 @@ def diagnose() -> list[Finding]:
                 findings.append(
                     Finding(
                         "unscoped_session",
-                        label,
+                        label + tag,
                         "session also syncs credentials/, node_modules/ and caches",
                         "flush, replace the session, remove the local credentials/",
-                        _make_migrate(root),
-                        session=sname,
+                        _make_migrate(root, sid),
+                        session=sid,
                     )
                 )
 
@@ -375,22 +409,26 @@ def diagnose() -> list[Finding]:
             expired_tokens.append((agent_id, root, label))
 
     # Any cinna-* session not tied to a registry entry is orphaned.
-    for name, session in sessions_by_name.items():
+    for name, group in sessions_by_name.items():
         if not name.startswith("cinna-") or name in claimed_sessions:
             continue
-        apath = (session.get("alpha") or {}).get("path", "")
-        derived = Path(apath).parent.name if apath else ""
-        label = f"{derived} ({name})" if derived else name
-        findings.append(
-            Finding(
-                "orphan_session",
-                label,
-                "Mutagen session has no registry entry",
-                "terminate session",
-                _make_terminate(name, cfg),
-                session=name,
+        for session in group:
+            apath = (session.get("alpha") or {}).get("path", "")
+            derived = Path(apath).parent.name if apath else ""
+            sid = _sid(session)
+            label = f"{derived} ({name})" if derived else name
+            if len(group) > 1:
+                label += f" ({sid})"
+            findings.append(
+                Finding(
+                    "orphan_session",
+                    label,
+                    "Mutagen session has no registry entry",
+                    "terminate session",
+                    _make_terminate(sid, cfg),
+                    session=sid,
+                )
             )
-        )
 
     # Resolve expired tokens last, so each account token is probed at most once
     # and agents under an account whose token has itself expired are grouped
@@ -565,7 +603,9 @@ def _collect_cinna_sessions(
             parent = Path(apath).parent if apath else None
             agent = parent.name if parent else name
             folder = str(parent) if parent else "?"
-        infos.append(SessionInfo(name=name, agent=agent, folder=folder))
+        infos.append(
+            SessionInfo(name=name, identifier=_sid(s), agent=agent, folder=folder)
+        )
     return infos
 
 
@@ -579,11 +619,15 @@ def _print_sessions_table(infos: list[SessionInfo], title: str) -> None:
     )
     table.add_column("#", style="dim", justify="right")
     table.add_column("Session")
+    shared = len({s.name for s in infos}) < len(infos)
+    if shared:
+        table.add_column("Identifier")
     table.add_column("Agent")
     table.add_column("Folder")
 
     for i, s in enumerate(infos, 1):
-        table.add_row(str(i), s.name, f"[bold]{s.agent}[/bold]", s.folder)
+        cells = [s.name, s.identifier] if shared else [s.name]
+        table.add_row(str(i), *cells, f"[bold]{s.agent}[/bold]", s.folder)
 
     console.console.print(table)
 
@@ -696,8 +740,8 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     manual = [f for f in findings if f.apply is None]
 
     # "Active" = live sessions not already accounted for as stalled/broken.
-    problem_sessions = {f.session for f in findings if f.session}
-    active = [s for s in live if s.name not in problem_sessions]
+    problem_sessions = {i for f in findings if f.session for i in f.session.split(", ")}
+    active = [s for s in live if s.identifier not in problem_sessions]
 
     if not findings and not active and not leftovers.removable and not leftovers.kept:
         console.status("Everything looks healthy — no stale sync state found.")
@@ -770,7 +814,7 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
             f"Terminate {len(active)} active session(s)?", default=True
         ):
             for s in active:
-                if sync_session.terminate_named(s.name, cfg):
+                if sync_session.terminate_named(s.identifier, cfg):
                     console.status(f"{s.name}: session terminated")
                     terminated += 1
                 else:

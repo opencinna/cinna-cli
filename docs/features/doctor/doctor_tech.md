@@ -70,7 +70,7 @@ lives in `src/cinna/`, tests in `tests/`.
 
 | Category | Trigger | Fix (apply) |
 |----------|---------|-------------|
-| `stale_folder` | `workspace_path` missing or `.cinna/config.json` gone | `_make_stale_fix` — `terminate_named` (if a session exists) + `remove_agent_registry` |
+| `stale_folder` | `workspace_path` missing or `.cinna/config.json` gone | `_make_stale_fix` — `terminate_named` per session identifier (if any exist) + `remove_agent_registry` |
 | `zombie_session` | session status `halted-on-root-deletion`, dir intact | `_make_terminate` |
 | `dead_remote` | beta not connected, `lastError`, status `connecting…`, or `error` in status | `_make_terminate` |
 | `orphan_session` | `cinna-*` session with no registry entry | `_make_terminate` |
@@ -169,3 +169,12 @@ agent ends with a fresh token and no dangling session.
 - **Fail-soft apply** — `_apply_step` catches per-finding exceptions, prints the
   error, and continues; the step-2 active sweep likewise reports a failed
   terminate and moves on.
+
+## Sessions sharing a name
+
+`diagnose()` groups `list_all_sessions()` by name and judges every session on its own
+by `identifier` (`_sid`). Findings, `SessionInfo` and every `terminate_named` call carry
+the identifier, which Mutagen accepts in place of a name. `_make_migrate(root, id)`
+replaces nothing while a paused same-name sibling fails `_why_not_resume`; ending a
+session that cannot be replaced targets only that identifier.
+`sync_session._refuse_unsafe_resume` lists every unsafe session with its identifier.

@@ -818,3 +818,58 @@ def test_doctor_ends_a_paused_old_session_that_cannot_be_replaced(world, monkeyp
     [finding] = [f for f in doctor.diagnose() if f.session]
     assert "ended" in finding.apply()
     assert not world.sessions() and (world.remote / "a.py").exists()
+
+
+def _create_duplicate_pair(world, newer_scoped=True):
+    """An unsafe paused 0.8.0 session, and a newer one of the same name next to it."""
+    put(world.remote, "credentials/c.json")
+    put(world.remote, "a.py")
+    old_session(world)
+    sync_session._run_mutagen(["sync", "pause", "cinna-agent123"], world.config)
+    (world.local / "credentials/c.json").unlink()
+    sync_session._run_mutagen(
+        ["sync", "create", "--name", "cinna-agent123", "--sync-mode=two-way-safe", "--ignore-vcs",
+         *(f"--ignore={p}" for p in sync_scope.NEVER_SYNC if newer_scoped), "--paused",
+         str(world.local), f"cinna@cinna-agent-{world.config.agent_id}:/app/workspace"],
+        world.config,
+    )
+    assert len(world.sessions()) == 2
+
+
+def test_doctor_ends_the_unsafe_one_of_two_paused_sessions_with_one_name(world):
+    from cinna import doctor
+    from cinna.config import save_config
+
+    save_config(world.config, world.root)
+    _create_duplicate_pair(world)
+    unsafe, newer = (
+        sorted(world.sessions(), key=lambda s: s["creationTime"])
+    )
+    with pytest.raises(Exception, match=f"(?s){unsafe['identifier']}.*cinna doctor"):
+        world.sync()
+    findings = [f for f in doctor.diagnose() if f.session]
+    assert [f.session for f in findings] == [unsafe["identifier"]]
+    findings[0].apply()
+    assert [s["identifier"] for s in world.sessions()] == [newer["identifier"]]
+    assert (world.remote / "credentials/c.json").exists()
+    world.sync()
+    assert (world.remote / "credentials/c.json").exists()
+
+
+def test_doctor_does_not_replace_a_session_next_to_an_unsafe_one(world):
+    from cinna import doctor
+    from cinna.config import save_config
+
+    save_config(world.config, world.root)
+    _create_duplicate_pair(world, newer_scoped=False)
+    unsafe = min(world.sessions(), key=lambda s: s["creationTime"])
+    by_category = {f.category: f for f in doctor.diagnose() if f.session}
+    assert by_category["dead_remote"].session == unsafe["identifier"]
+    assert by_category["unscoped_session"].session != unsafe["identifier"]
+    # Declined or out of order: the replacement must not resume the unsafe one.
+    assert "end it first" in by_category["unscoped_session"].apply()
+    assert (world.remote / "credentials/c.json").exists()
+    by_category["dead_remote"].apply()
+    [f] = [f for f in doctor.diagnose() if f.session]
+    f.apply()
+    assert (world.remote / "credentials/c.json").exists()

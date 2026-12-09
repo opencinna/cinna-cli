@@ -115,6 +115,12 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
   session from 0.8.0 or older is replaced like a running one. If it cannot be resumed
   safely (a local deletion would reach the container) or replaced, doctor ends it:
   that deletes nothing, but edits made while it was paused may show as conflicts.
+- **Each session is judged by its identifier, not its name.** Mutagen allows several
+  sessions under one name (an unsafe paused 0.8.0 session next to a newer one).
+  Doctor reports each one with its identifier and offers the fix that fits it: the
+  unsafe one is ended, the others are replaced or left alone. A replacement is not
+  done while a paused sibling that could carry a local deletion still exists ("end it
+  first"). The refusal a command prints names each such session by identifier.
 - **`cinna-*` scope only.** The daemon is shared; doctor never reports or
   terminates a session whose name doesn't start with `cinna-`. Another tool's
   sessions are invisible to it.

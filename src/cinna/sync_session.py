@@ -321,15 +321,21 @@ def _why_not_resume(session: dict) -> str | None:
 
 
 def _refuse_unsafe_resume(config: CinnaConfig, sessions: list[dict]) -> None:
-    for s in sessions:
-        reason = _why_not_resume(s) if s.get("paused") else None
-        if reason:
-            raise click.ClickException(
-                f"Sync session {session_name(config.agent_id)} is paused and was not "
-                f"resumed: {reason}.\nNothing was changed. Put the files back and try "
-                "again, or let 'cinna doctor' end the session: that deletes nothing, "
-                "but edits made while it was paused can come back as conflicts."
-            )
+    """Refuse when any of the sessions could carry a local deletion. Names each such
+    session by its identifier: 'cinna doctor' offers an end for each of them."""
+    unsafe = [(s, r) for s in sessions if s.get("paused") and (r := _why_not_resume(s))]
+    if unsafe:
+        what = "\n".join(
+            f"  {s.get('identifier', '?')}: {reason}" for s, reason in unsafe
+        )
+        many = len(unsafe) > 1
+        raise click.ClickException(
+            f"Sync session {session_name(config.agent_id)} is paused and was not "
+            f"resumed:\n{what}\nNothing was changed. Put the files back and try "
+            f"again, or let 'cinna doctor' end the session{'s' if many else ''}: that "
+            "deletes nothing, but edits made while it was paused can come back as "
+            "conflicts."
+        )
 
 
 def _terminate_for_fresh(config: CinnaConfig, sessions: list[dict]) -> None:
@@ -1274,7 +1280,8 @@ def list_all_sessions(config: CinnaConfig) -> list[dict]:
 
 
 def terminate_named(name: str, config: CinnaConfig) -> bool:
-    """Terminate a Mutagen session by its literal session name.
+    """Terminate a Mutagen session by its literal session name, or by its identifier
+    (the one that tells apart sessions sharing a name).
 
     The agent-agnostic counterpart of ``stop()``: used by ``cinna doctor`` to
     tear down sessions whose workspace or registry entry is already gone (so no
