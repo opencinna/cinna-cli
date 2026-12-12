@@ -696,7 +696,7 @@ def test_mcp_proxy_account_mode_builds_account_server(account_root, monkeypatch)
 
     captured: dict = {}
 
-    def fake_account_server(cfg):
+    def fake_account_server(cfg, **_kw):
         captured["account_cfg"] = cfg
         return object()
 

@@ -409,4 +409,15 @@ def _format_mcp_tools(config: CinnaConfig) -> str:
         "(plugins, skills, connectors, knowledge, agents) before building it; "
         "same rows as `cinna capabilities search`"
     )
+    tools.append("- " + MESSAGES_SEND_LINE)
     return "\n".join(tools)
+
+
+#: The agent CLAUDE.md's line on ``messages_send`` (user messages D11/D12);
+#: ``ACCOUNT_CLAUDE.md.template`` carries the same sentence.
+MESSAGES_SEND_LINE = (
+    "`messages_send` (offered when the Cinna server supports it) prepares a message with "
+    "files for another person, only when the user explicitly asks to send, share or forward "
+    "something to someone; the user approves it in Cinna (web, desktop or mobile) and "
+    "nothing is sent before."
+)

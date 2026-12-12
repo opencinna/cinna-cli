@@ -18,7 +18,7 @@ This account workspace adds the orchestration layer: one credential (the account
 ```
 .cinna/account.json     # account CLI token — do not edit, never commit
 .claude/settings.json   # pre-approves Bash(cinna:*) so cinna commands don't prompt
-.mcp.json               # wires the knowledge_query + capabilities_search MCP tools
+.mcp.json               # wires the knowledge_query, capabilities_search (+ messages_send) MCP tools
 CLAUDE.md               # this file
 context/                # platform knowledge package (see below)
   README.md             #   index — start here
@@ -50,7 +50,7 @@ Each synced agent lands one level deeper than its slug — `agents/<slug>/<subdi
 
 Refresh after platform updates with `cinna account refresh-context`.
 
-**Live knowledge search (`knowledge_query` MCP tool).** Beyond the static `context/` docs, this workspace wires a `knowledge_query` MCP tool (via `.mcp.json` / `opencode.json`) that searches the platform's admin-curated knowledge base live — the same knowledge backend the platform's building agents query. Use it for product/domain questions the bundled `context/` docs don't answer; results come from the knowledge sources your account can access on the platform. The same server also offers `capabilities_search`, the tool form of `cinna capabilities search`.
+**Live knowledge search (`knowledge_query` MCP tool).** Beyond the static `context/` docs, this workspace wires a `knowledge_query` MCP tool (via `.mcp.json` / `opencode.json`) that searches the platform's admin-curated knowledge base live — the same knowledge backend the platform's building agents query. Use it for product/domain questions the bundled `context/` docs don't answer; results come from the knowledge sources your account can access on the platform. The same server also offers `capabilities_search`, the tool form of `cinna capabilities search`. `messages_send` (offered when the Cinna server supports it) prepares a message with files for another person, only when the user explicitly asks to send, share or forward something to someone; the user approves it in Cinna (web, desktop or mobile) and nothing is sent before.
 
 ## Commands
 

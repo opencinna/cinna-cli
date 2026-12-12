@@ -5,6 +5,7 @@ from pathlib import Path
 
 from cinna import config as config_module
 from cinna import console as console_module
+from cinna import messages_send as messages_send_module
 from cinna import sync_session as sync_session_module
 from cinna.config import CinnaConfig, KnowledgeSource, save_config
 
@@ -42,6 +43,13 @@ def no_platform_calls_from_sync(monkeypatch):
     about those two put ``REAL_WAKE`` / ``REAL_MEASURE_HELD`` back."""
     monkeypatch.setattr(sync_session_module, "wake", lambda *_a, **_k: None)
     monkeypatch.setattr(sync_session_module, "measure_held", lambda *_a, **_k: [])
+
+
+@pytest.fixture(autouse=True)
+def no_messages_discovery(monkeypatch):
+    """The mcp-proxy asks the platform's discovery document whether to offer
+    ``messages_send``; tests answer for it (no network). Unreadable by default."""
+    monkeypatch.setattr(messages_send_module, "fetch_messages_level", lambda _url: None)
 
 
 @pytest.fixture(autouse=True)

@@ -1,7 +1,9 @@
 """MCP stdio server that proxies knowledge queries and capability search to the platform.
 
 Tools: ``knowledge_query`` and ``capabilities_search`` (what the account can
-already enable), in both the agent and the account mode.
+already enable), in both the agent and the account mode, plus
+``messages_send`` (prepares a message for the user to approve; see
+``cinna.messages_send``) when the platform advertises ``messages >= 2``.
 
 Launched by Claude Code (or other MCP clients) via .mcp.json config.
 Runs as a subprocess — reads from stdin, writes to stdout (MCP stdio transport).
@@ -22,11 +24,21 @@ from cinna.client import PlatformClient
 logger = logging.getLogger("cinna.mcp_proxy")
 
 
-def create_mcp_server(config: CinnaConfig) -> Server:
-    """Create the MCP server with knowledge query tool."""
+def create_mcp_server(
+    config: CinnaConfig,
+    workspace_root: Path | None = None,
+    messages: "MessagesAvailability | None" = None,
+) -> Server:
+    """Create the MCP server with knowledge query tool.
+
+    ``workspace_root`` (the folder holding ``.cinna/``) is where
+    ``messages_send`` takes files from; without it the tool is not offered.
+    """
+    from cinna.messages_send import MessagesAvailability
 
     server = Server("agent-knowledge")
     client = PlatformClient(config)
+    messages = messages or MessagesAvailability(config.platform_url)
     logger.info("MCP server created for agent %s (%s)", config.agent_name, config.agent_id)
 
     @server.list_tools()
@@ -51,10 +63,23 @@ def create_mcp_server(config: CinnaConfig) -> Server:
                 },
             ),
             _capabilities_tool(),
+            *_messages_tools(workspace_root, messages),
         ]
 
-    @server.call_tool()
+    @_call_tool(server)
     async def call_tool(name: str, arguments: dict):
+        if name == MESSAGES_TOOL:
+            from cinna.auth import get_auth_headers
+            from cinna.messages_send import AGENT_DRAFTS_PATH
+
+            return await _messages_call(
+                arguments,
+                workspace_root,
+                messages,
+                lambda: _http_client(config.platform_url, get_auth_headers(config)),
+                AGENT_DRAFTS_PATH.format(agent_id=config.agent_id),
+                files_dir="workspace",
+            )
         if name == CAPABILITIES_TOOL:
             from cinna.capabilities import search_agent
 
@@ -87,7 +112,11 @@ def create_mcp_server(config: CinnaConfig) -> Server:
     return server
 
 
-def create_account_mcp_server(account_config) -> Server:
+def create_account_mcp_server(
+    account_config,
+    workspace_root: Path | None = None,
+    messages: "MessagesAvailability | None" = None,
+) -> Server:
     """Create an MCP server backed by the account-level knowledge search.
 
     The account analogue of ``create_mcp_server``: instead of a single agent's
@@ -97,8 +126,10 @@ def create_account_mcp_server(account_config) -> Server:
     ``knowledge_query`` tool while building, without a per-agent token.
     """
     from cinna.client import AccountClient
+    from cinna.messages_send import MessagesAvailability
 
     server = Server("platform-knowledge")
+    messages = messages or MessagesAvailability(account_config.platform_url)
     logger.info(
         "Account MCP server created for %s (%s)",
         account_config.machine_name,
@@ -130,10 +161,24 @@ def create_account_mcp_server(account_config) -> Server:
                 },
             ),
             _capabilities_tool(),
+            *_messages_tools(workspace_root, messages),
         ]
 
-    @server.call_tool()
+    @_call_tool(server)
     async def call_tool(name: str, arguments: dict):
+        if name == MESSAGES_TOOL:
+            from cinna.messages_send import ACCOUNT_DRAFTS_PATH
+
+            return await _messages_call(
+                arguments,
+                workspace_root,
+                messages,
+                lambda: _http_client(
+                    account_config.platform_url,
+                    {"Authorization": f"Bearer {account_config.account_token}"},
+                ),
+                ACCOUNT_DRAFTS_PATH,
+            )
         if name == CAPABILITIES_TOOL:
             from cinna.capabilities import search_account
 
@@ -170,6 +215,72 @@ def create_account_mcp_server(account_config) -> Server:
 
 
 CAPABILITIES_TOOL = "capabilities_search"
+MESSAGES_TOOL = "messages_send"
+
+
+def _messages_tools(workspace_root: Path | None, messages) -> list[Tool]:
+    """``[messages_send]`` when the platform supports CLI drafts, else ``[]``.
+
+    Name, description and input schema are the kit's (``messages.schema.json``),
+    without the conditional ``reply_to``.
+    """
+    from cinna.messages_send import load_tool_spec
+
+    if workspace_root is None or not messages.available():
+        return []
+    spec = load_tool_spec()
+    return [
+        Tool(
+            name=MESSAGES_TOOL,
+            description=spec["description"],
+            inputSchema=spec["inputSchema"],
+        )
+    ]
+
+
+def _call_tool(server: Server):
+    """``server.call_tool`` without the SDK's own input validation.
+
+    The SDK answers a schema mismatch with an MCP error; ``messages_send``
+    must answer ``failed`` with a sentence instead (the kit's contract), and
+    the other tools check their own input. MCP SDKs before input validation
+    take no argument.
+    """
+    try:
+        return server.call_tool(validate_input=False)
+    except TypeError:
+        return server.call_tool()
+
+
+def _http_client(platform_url: str, headers: dict):
+    import httpx
+
+    return httpx.Client(
+        base_url=platform_url.rstrip("/"), headers=headers, follow_redirects=True
+    )
+
+
+async def _messages_call(
+    arguments, workspace_root, messages, client_factory, path, files_dir=None
+) -> list[TextContent]:
+    """One ``messages_send`` call: always a ``pending``/``failed`` result, never an error."""
+    from cinna.messages_send import NOTHING_SENT, failed, send
+
+    if workspace_root is None or not messages.available():
+        text = failed(
+            "This Cinna server can't prepare messages from the CLI; the user can send it "
+            f"from the web or desktop app. {NOTHING_SENT}"
+        )
+    else:
+        text = await asyncio.to_thread(
+            send,
+            arguments,
+            root=workspace_root,
+            client_factory=client_factory,
+            path=path,
+            files_dir=files_dir,
+        )
+    return [TextContent(type="text", text=text)]
 
 
 def _capabilities_tool() -> Tool:
@@ -394,7 +505,7 @@ def run_mcp_proxy():
             raise
 
         try:
-            server = create_account_mcp_server(account_config)
+            server = create_account_mcp_server(account_config, workspace_root=workspace_root)
         except Exception:
             logger.exception("Failed to create account MCP server")
             raise
@@ -409,7 +520,7 @@ def run_mcp_proxy():
             raise
 
         try:
-            server = create_mcp_server(config)
+            server = create_mcp_server(config, workspace_root=workspace_root)
         except Exception:
             logger.exception("Failed to create MCP server")
             raise
