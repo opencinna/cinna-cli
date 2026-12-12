@@ -50,6 +50,10 @@ wire (`cinna connect mcp`).
 - `create_account_mcp_server(account_config)` — account server named
   `platform-knowledge`; tool calls go to `AccountClient.search_knowledge()` inside
   a context-managed client.
+- Both servers take `workspace_root` (passed by `run_mcp_proxy()`) and append
+  `messages_send` when the server advertises `messages` 2; `call_tool` is
+  registered without the SDK's input validation (`_call_tool()`). See
+  [user_messages_tech.md](../user_messages/user_messages_tech.md).
 - `_format_results(results)` — renders each hit as a markdown block with source +
   relevance %; empty results return `"No results found."`.
 - `_setup_mcp_logging(workspace_root)` — the proxy is launched directly by the MCP

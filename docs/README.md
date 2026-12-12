@@ -152,7 +152,7 @@ A documentation/data source attached to an agent. Queried via the MCP proxy's `k
 
 ### MCP (Model Context Protocol)
 
-An open protocol for connecting AI tools to external data/capabilities. The CLI runs a local stdio MCP server (`cinna mcp-proxy`) that exposes `knowledge_query` and `capabilities_search`. Configured via `.mcp.json` (Claude Code) and `opencode.json` (opencode).
+An open protocol for connecting AI tools to external data/capabilities. The CLI runs a local stdio MCP server (`cinna mcp-proxy`) that exposes `knowledge_query`, `capabilities_search` and, on servers with user messages, `messages_send` (prepares a message for the user to approve). Configured via `.mcp.json` (Claude Code) and `opencode.json` (opencode).
 
 ---
 
@@ -224,6 +224,7 @@ main.py  (CLI commands — Click)
   ├── sync.py            — tarball/zip extraction helpers (initial clone only)
   ├── context.py         — CLAUDE.md, BUILDING_AGENT.md, .mcp.json, opencode.json
   ├── mcp_proxy.py       — MCP stdio server for knowledge_query + capabilities_search
+  ├── messages_send.py   — the proxy's messages_send: file checks, CLI draft route
   ├── capabilities.py    — `cinna capabilities search`: agent route or api-proxy, enable hints
   ├── console.py         — Rich helpers + the `--json` / `--no-input` switches (prompt/confirm wrappers, JSON lines)
   ├── logging.py         — cinna.log (rotating file handler)
@@ -309,6 +310,7 @@ authoring convention.
 | **Local agent import** | `cinna agent import` (Local Agent Kit → cloud agent), incl. the versioned folder contract (`.cinna-kit/layout.json`), `publications.json` and `content_hash` | [business](features/local_agent_import/local_agent_import.md) · [tech](features/local_agent_import/local_agent_import_tech.md) · [acceptance](features/local_agent_import/local_agent_import_acceptance.md) |
 | **Team library** | `cinna library` (list, get, share, update, status, grants, suggest) — kit folders in `Local/<slug>/` shared through cinna-core-hosted git with the account token; `cinna agent import --from-library` | [business](features/team_library/team_library.md) · [tech](features/team_library/team_library_tech.md) · [acceptance](features/team_library/team_library_acceptance.md) |
 | **Capability discovery** | `cinna capabilities search QUERY` (`--kinds`, `--limit`, `--json`) — what the account can already enable (plugins, skills, connectors, knowledge, agents) with a per-row enable hint, from an agent or account workspace; the `capabilities_search` mcp-proxy tool; search only | [business](features/capability_discovery/capability_discovery.md) · [tech](features/capability_discovery/capability_discovery_tech.md) · [acceptance](features/capability_discovery/capability_discovery_acceptance.md) |
+| **User messages** | The mcp-proxy's `messages_send` (servers with `messages` ≥ 2): a local coding agent prepares a message with files for another person; it waits as a draft for the user's approval on web/desktop/mobile; files checked like core; no inbox reading | [business](features/user_messages/user_messages.md) · [tech](features/user_messages/user_messages_tech.md) · [acceptance](features/user_messages/user_messages_acceptance.md) |
 
 The sections below (Git Versioning, Sync Transport, Remote Exec, Remote Chat,
 Bootstrap Flow) remain as in-README quick references and backend contracts; the

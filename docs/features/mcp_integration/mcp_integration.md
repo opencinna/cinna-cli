@@ -159,6 +159,9 @@ C's remote env can call P's a2a MCP connector at runtime
 - **Bootstrap / setup** — the per-agent `.mcp.json` / `opencode.json` are written
   by `cinna setup`; the account versions by `cinna account setup` /
   `cinna account refresh-context`.
+- **User messages** (`../user_messages/user_messages.md`) — on servers that
+  advertise `messages` 2, both proxy modes also serve `messages_send`, which
+  prepares a message draft for the user to approve.
 - **Knowledge base** — the proxy is a thin front for the platform's knowledge
   search; see the MCP and Knowledge Source glossary entries in `docs/README.md`.
 
