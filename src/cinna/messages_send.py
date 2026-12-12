@@ -77,14 +77,6 @@ _EXCLUDED_FILE_NAMES = frozenset({".ds_store"})
 _EXCLUDED_SUFFIXES = (".pem", ".key")
 _ALLOWED_PREFIXES = ("app-data/storage/",)
 
-# Core's pending sentence promises the cloud's ``[Cinna]`` follow-up; a CLI
-# workspace never gets one, so that clause is replaced.
-_CLOUD_FOLLOW_UP = "You'll get a [Cinna] message when they send or decline it; "
-_CLI_FOLLOW_UP = (
-    "They approve or decline it in Cinna (web, desktop or mobile) and you won't be told "
-    "the outcome here; "
-)
-
 # Sentences for the bare codes core puts in ``detail``.
 _REFUSALS = {
     "not_owner_run": (
@@ -361,6 +353,15 @@ def resolve_files(
         if total > MAX_TOTAL_BYTES:
             raise Refused(f"The files add up to more than 50 MiB. {NOTHING_SENT}")
         attachments.append(Attachment(name=name, path=path, size=size))
+    # Possible on a case-sensitive disk (``Foo`` and ``foo/x``); core refuses it.
+    for key, relative in seen.items():
+        parts = key.split("/")
+        for i in range(1, len(parts)):
+            parent = seen.get("/".join(parts[:i]))
+            if parent is not None:
+                raise Refused(
+                    f"{relative} is nested under {parent}, a file of the same name. {NOTHING_SENT}"
+                )
     return attachments
 
 
@@ -447,7 +448,7 @@ def post_draft(
             logger.warning("%s: HTTP %s without a draft", SEND_TOOL, response.status_code)
             return failed(f"The Cinna server gave an unexpected answer. {NOTHING_SENT}")
         logger.info("%s: draft %s pending", SEND_TOOL, draft_id)
-        return result_json("pending", message.replace(_CLOUD_FOLLOW_UP, _CLI_FOLLOW_UP), draft_id)
+        return result_json("pending", message, draft_id)
     # Bodies are not logged: a 422 lists the message's own fields.
     logger.warning("%s: refused, HTTP %s", SEND_TOOL, response.status_code)
     return failed(refusal_sentence(response))

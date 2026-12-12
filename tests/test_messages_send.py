@@ -330,6 +330,17 @@ def test_folders_and_missing_files_refused(account_cfg, account_root):
     assert "doesn't exist" in _refused(server, {**ARGS, "files": ["nope.txt"]})
 
 
+def test_file_nested_under_a_same_named_file_refused(sample_config, agent_root):
+    # Two local folders give the clash even on a case-insensitive disk.
+    (agent_root / "Foo").write_text("x")
+    (agent_root / "workspace" / "foo").mkdir()
+    (agent_root / "workspace" / "foo" / "x").write_text("y")
+    server = _agent(sample_config, agent_root)
+    for files in (["Foo", "workspace/foo/x"], ["workspace/foo/x", "Foo"]):
+        message = _refused(server, {**ARGS, "files": files})
+        assert "workspace/foo/x is nested under Foo, a file of the same name" in message
+
+
 def test_limits(account_cfg, account_root, monkeypatch):
     for i in range(3):
         (account_root / f"f{i}.txt").write_bytes(b"x" * 10)
@@ -428,17 +439,13 @@ def test_result_shapes():
 
 
 @respx.mock
-def test_pending_sentence_drops_the_cloud_follow_up(account_cfg, account_root):
+def test_pending_sentence_is_cores_own(account_cfg, account_root):
     core = (
         "Prepared a message to Bob for the user to approve. Nothing has been sent yet. "
-        "You'll get a [Cinna] message when they send or decline it; don't call "
-        "messages_send again for this message."
+        "They approve or decline it in Cinna and you won't be told the outcome here."
     )
     respx.post(ACCOUNT_ROUTE).respond(201, json={**CREATED, "message": core})
-    out = _call(_account(account_cfg, account_root), ARGS)
-    assert "[Cinna]" not in out["message"]
-    assert out["message"].startswith("Prepared a message to Bob for the user to approve.")
-    assert "you won't be told the outcome here; don't call messages_send again" in out["message"]
+    assert _call(_account(account_cfg, account_root), ARGS)["message"] == core
 
 
 def test_both_claude_md_files_carry_the_messages_line(sample_config):

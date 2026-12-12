@@ -26,7 +26,7 @@ Business view: [user_messages.md](user_messages.md).
 - `src/cinna/messages_send.py:fetch_messages_level()` — `GET {origin}/.well-known/cinna-desktop` → `messages` (0 when absent, `None` when unreadable).
 - `src/cinna/messages_send.py:load_tool_spec()` — the schema's `tools.messages_send` description and input.
 - `src/cinna/messages_send.py:send()` — `message_payload()` (required text, unknown keys, title 200 / summary 500 characters, body 200 KB, `to` 320), `resolve_files()`, then `post_draft()`; any unexpected exception still becomes `failed`.
-- `src/cinna/messages_send.py:resolve_files()` — path cleaning (`_clean_relative()`), the agent workspace's `workspace/` fallback and name stripping, `excluded_record()`, `_first_symlink()`, existence, folder, containment after resolving, case-insensitive duplicates, size limits.
+- `src/cinna/messages_send.py:resolve_files()` — path cleaning (`_clean_relative()`), the agent workspace's `workspace/` fallback and name stripping, `excluded_record()`, `_first_symlink()`, existence, folder, containment after resolving, case-insensitive duplicates, size limits, then a file nested under a same-named file (`Foo` + `foo/x`).
 - `src/cinna/messages_send.py:excluded_record()` — core's `excluded_prefix()` rule with `app-data/storage/` allowed, plus `.cinna`.
 - `src/cinna/messages_send.py:post_draft()` — multipart with `payload` as a filename-less part (multipart even without files) and one `files` part per file; 200/201 → `pending`, else `refusal_sentence()`.
 - `src/cinna/messages_send.py:refusal_sentence()` — known codes from `_REFUSALS`, 401, a missing route (404/405 with FastAPI's default detail), 413, FastAPI 422 lists as `field: msg`, any other string detail, else the HTTP status.
@@ -40,7 +40,7 @@ Business view: [user_messages.md](user_messages.md).
 - `GET /.well-known/cinna-desktop` — `messages` integer; 2 brings CLI drafts.
 - `POST /api/v1/cli/account/messages/drafts` (account token) and `POST /api/v1/cli/agents/{agent_id}/messages/drafts` (agent token): multipart `payload` JSON `{to, title, summary, body}` + repeated `files` named by path; 201 `{status: "pending", draft_id, message}`.
 - Error `detail` codes mapped: `too_many_drafts` (429), `not_owner_run` and `building_mode` (403), `recipient_self`, `recipient_unavailable`, `recipient_required`; file refusals arrive as sentences (400 "These files cannot be uploaded: …", 413 limits).
-- Core's pending sentence ends with the cloud's "You'll get a [Cinna] message…" clause; `post_draft()` replaces that exact clause (`_CLOUD_FOLLOW_UP` → `_CLI_FOLLOW_UP`), since a CLI agent gets no continuation.
+- Core's pending sentence is passed through unchanged: the CLI draft routes answer with their own wording (no "[Cinna]" follow-up, since a CLI agent gets no continuation).
 - `GET …/messages/drafts/{id}` (`{draft_id, status}`) exists on both routes; the CLI does not call it.
 - `mcp` below 2 (`pyproject.toml`): mcp 2 removed the low-level server's decorators the proxy uses.
 

@@ -34,7 +34,7 @@
   - Symlinks (anywhere along the path) and folders are refused.
   - Secrets never leave: `.env*`, `*.pem`, `*.key`, `credentials/`, `.git`, `.claude`, `node_modules` and `.cinna` (the workspace's tokens), matched case-insensitively.
   - `app-data/` is refused except under `app-data/storage/`, where agents write results.
-  - At most 20 files, 25 MiB each, 50 MiB in total; the same file twice is refused.
+  - At most 20 files, 25 MiB each, 50 MiB in total; the same file twice is refused, as is a file nested under a same-named file (`Foo` + `foo/x`).
 - **Names the recipient sees**: the path. In an agent workspace a leading `workspace/` is dropped, so names read as in the cloud (`app-data/storage/report.csv`), and a path may be given relative to `workspace/` as well.
 - **Server refusals become instructions**: too many drafts waiting (ask the user to clear some), the recipient can't receive messages, sending to oneself, a refused file, files too large, a rejected sign-in, a server without CLI drafts.
 - **Privacy**: the proxy's log names the tool, the file count and size, and the outcome. Message text, recipients and validation details from the server are never logged.
