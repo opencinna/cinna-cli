@@ -218,6 +218,18 @@ def utf8_output() -> None:
                 stream.reconfigure(encoding="utf-8")
 
 
+def line_end_of(path: Path) -> str:
+    """The line end a text file already has: ``"\\r\\n"`` if it has one, else ``"\\n"``.
+
+    For a file the user owns and cinna edits: write it back with ``newline=`` of this,
+    so that the edit changes no line end. A file with no line end gets ``"\\n"``.
+    """
+    try:
+        return "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+    except FileNotFoundError:
+        return "\n"
+
+
 class StdinNotUtf8(ValueError):
     """Text piped on stdin is not UTF-8."""
 

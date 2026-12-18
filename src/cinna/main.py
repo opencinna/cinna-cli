@@ -28,7 +28,7 @@ from cinna.delegation import delegation
 from cinna.errors import EXIT_ERROR, CinnaExit, NetworkError
 from cinna.logging import close_log
 from cinna.mutagen_runtime import ensure_mutagen_ready
-from cinna.platform_compat import login_shell, remove_tree
+from cinna.platform_compat import line_end_of, login_shell, remove_tree
 
 logger = logging.getLogger("cinna.exec")
 
@@ -4634,7 +4634,7 @@ def completion(shell: str | None, install: bool):
             console.status(f"Completion already installed in {rc_file}")
             return
 
-        with open(rc, "a", encoding="utf-8") as f:
+        with open(rc, "a", encoding="utf-8", newline=line_end_of(rc)) as f:  # the rc file keeps its line ends
             f.write(f"\n# cinna CLI completion\n{snippet}\n")
         console.status(f"Completion installed in {rc_file}. Restart your shell or run:")
         console.console.print(f"  source {rc_file}")

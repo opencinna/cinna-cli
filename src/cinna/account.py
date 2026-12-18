@@ -48,7 +48,7 @@ from cinna.bootstrap import (
 )
 from cinna.cli_version import cli_version_hint, cli_version_label, cli_version_status
 from cinna.client import AccountClient, PlatformClient, drop_token
-from cinna.platform_compat import remove_tree
+from cinna.platform_compat import line_end_of, remove_tree
 from cinna.config import (
     CONFIG_DIR,
     CinnaConfig,
@@ -862,7 +862,11 @@ def _write_account_claude_settings(account_root: Path) -> None:
         missing = [rule for rule in deny if rule not in existing]
         if missing:
             existing.extend(missing)
-            settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+            settings_path.write_text(
+                json.dumps(settings, indent=2) + "\n",
+                encoding="utf-8",
+                newline=line_end_of(settings_path),  # the user's file keeps its line ends
+            )
         return
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings = {
@@ -872,7 +876,7 @@ def _write_account_claude_settings(account_root: Path) -> None:
             "deny": deny,
         },
     }
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def _write_account_mcp_config(account_root: Path) -> None:
@@ -3326,11 +3330,12 @@ def run_agent_prompts_pull(agent_ref: str, dir_opt: str | None, force: bool) -> 
         text = str(remote.get(field) or "")
         if text and not text.endswith("\n"):
             text += "\n"
-        (folder / name).write_text(text, encoding="utf-8")
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
     field, name = PROMPT_EXAMPLES_FILE
     (folder / name).write_text(
         json.dumps(remote.get(field) or [], indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     _save_prompt_baseline(folder, agent, remote)
 

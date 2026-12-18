@@ -400,7 +400,7 @@ workspace/*.pyc
 """
     gitignore = workspace_root / ".gitignore"
     if not gitignore.exists():
-        gitignore.write_text(content, encoding="utf-8")
+        gitignore.write_text(content, encoding="utf-8", newline="\n")
 
 
 def _format_mcp_tools(config: CinnaConfig) -> str:

@@ -46,6 +46,7 @@ from rich.markup import escape
 
 from cinna import console
 from cinna.client import PlatformClient
+from cinna.platform_compat import line_end_of
 from cinna.config import (
     CinnaConfig,
     GitLayout,
@@ -770,6 +771,7 @@ def _write_local_excludes(
     exclude = clone / ".git" / "info" / "exclude"
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
+        line_end = line_end_of(exclude)
         existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
         idx = existing.find(_EXCLUDE_MARKER)
         if idx != -1:  # drop our previously-written block (kept at EOF)
@@ -777,7 +779,7 @@ def _write_local_excludes(
         head = existing.rstrip("\n")
         block = "\n".join([_EXCLUDE_MARKER, *patterns])
         out = (head + "\n\n" if head else "") + block + "\n"
-        exclude.write_text(out, encoding="utf-8")
+        exclude.write_text(out, encoding="utf-8", newline=line_end)
     except OSError as exc:
         logger.debug("Could not write .git/info/exclude: %s", exc)
 

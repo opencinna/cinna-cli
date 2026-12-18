@@ -623,7 +623,7 @@ def write_manifest(agent_dir: Path, manifest: dict) -> tuple[dict, bool]:
     # Not rewritten when the bytes would be identical. The manifest is a member
     # of the hashed tree, so a pointless rewrite is a pointless hash move.
     if changed:
-        path.write_text(serialised, encoding="utf-8")
+        path.write_text(serialised, encoding="utf-8", newline="\n")
     # Written only when something was actually absorbed, so a write that
     # migrates nothing never reformats a ledger somebody hand-edited.
     if ledger_changed:
@@ -903,7 +903,7 @@ def run_agent_import(
     console.step(5, TOTAL_STEPS, f"Copying {len(files)} file(s) into the workspace...")
     copy_tree(source, dest, files)
     if requirements:
-        (dest / REQUIREMENTS_FILENAME).write_text(requirements, encoding="utf-8")
+        (dest / REQUIREMENTS_FILENAME).write_text(requirements, encoding="utf-8", newline="\n")
         _line(f"  Generated {REQUIREMENTS_FILENAME}.")
 
     # [6/9] Push

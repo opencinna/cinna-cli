@@ -207,7 +207,7 @@ def edit_scope(config: CinnaConfig, root: Path, auto: list[str], on_request: lis
             section.setdefault(name, []).append(path if is_file else path + "/")
     target = workspace_dir(root) / MANIFEST
     tmp = target.with_name(f".mutagen-temporary-cinna-{os.getpid()}")  # Mutagen skips it
-    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     tmp.replace(target)
 
 

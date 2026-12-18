@@ -37,6 +37,17 @@ Functions without a module name are in `src/cinna/platform_compat.py`.
   too. An entry point that does not import it has to call that itself.
 - **Pass `newline="\n"` to `write_text` when the exact bytes matter:** a script that runs
   in the container, or a file that is hashed. Text mode writes `\r\n` on Windows.
+  This covers `cinna-agent.json` and `publications.json` (both are in the content
+  hash), the requirements file, the manifest of the sync scope, the prompt files, and
+  `.gitignore`. Files that only the local machine reads (`~/.cinna`, `.cinna/`, the
+  generated `CLAUDE.md` and `.mcp.json`) stay in text mode.
+- **A file the user owns keeps its line ends when cinna edits it.** Ask
+  `line_end_of(path)` and pass the answer as `newline=`: `.git/info/exclude`,
+  `.claude/settings.json` and the shell's rc file are written like this. A file with
+  mixed line ends comes back with one kind.
+- **Reading accepts both.** `read_text()` turns CRLF into LF, so a `cinna-agent.json`
+  that an older version wrote with CRLF compares equal to the new one and is not
+  rewritten for that reason alone.
 - **Compare bytes in binary mode.** `read_bytes()` shows what is on disk; `read_text()`
   hides a different line end.
 
@@ -292,7 +303,8 @@ scenarios are in [the acceptance file](../features/live_sync/live_sync_acceptanc
 ## Checklist for a new feature or a review
 
 - [ ] No OS check outside `platform_compat`; nothing skipped in silence.
-- [ ] Every text read, write and subprocess names UTF-8; `newline="\n"` where bytes matter.
+- [ ] Every text read, write and subprocess names UTF-8; `newline="\n"` where bytes matter,
+      `line_end_of()` for a file the user owns.
 - [ ] Stored, compared and sent paths use `/`.
 - [ ] Names from outside go through `leaves_folder()` and `storable()`.
 - [ ] No symlink, mode or executable bit is required.

@@ -63,7 +63,7 @@ from cinna.account import (
     load_account_config,
 )
 from cinna.client import AccountClient
-from cinna.platform_compat import remove_tree
+from cinna.platform_compat import line_end_of, remove_tree
 from cinna.errors import (
     AccountConfigNotFoundError,
     EXIT_ERROR,
@@ -318,6 +318,7 @@ def write_local_excludes(folder: Path) -> None:
     """
     exclude = folder / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
+    line_end = line_end_of(exclude)
     existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
     idx = existing.find(_EXCLUDE_MARKER)
     if idx != -1:
@@ -326,7 +327,7 @@ def write_local_excludes(folder: Path) -> None:
     block = "\n".join(
         [_EXCLUDE_MARKER, *(f"/{p}" for p in LOCAL_ONLY), *_LOG_PATTERNS]
     )
-    exclude.write_text((head + "\n\n" if head else "") + block + "\n", encoding="utf-8")
+    exclude.write_text((head + "\n\n" if head else "") + block + "\n", encoding="utf-8", newline=line_end)
 
 
 # ── git, the fail-loud way ──────────────────────────────────────────────────

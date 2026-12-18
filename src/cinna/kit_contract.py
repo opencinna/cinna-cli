@@ -859,5 +859,5 @@ def serialise(document: object) -> str:
 
 def write_publications(agent_dir: Path, entries: list[dict]) -> None:
     (agent_dir / PUBLICATIONS_FILENAME).write_text(
-        serialise({"publications": entries}), encoding="utf-8"
+        serialise({"publications": entries}), encoding="utf-8", newline="\n"
     )
