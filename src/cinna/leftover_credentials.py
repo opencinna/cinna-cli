@@ -9,7 +9,6 @@ carry the deletion, now or when it is resumed, and no git tracking.
 
 import logging
 import os
-import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +16,7 @@ from pathlib import Path
 import click
 
 from cinna import sync_session
+from cinna.platform_compat import remove_tree
 from cinna.config import CONFIG_DIR, CONFIG_FILE, CinnaConfig, load_config, workspace_dir
 
 logger = logging.getLogger("cinna.doctor")
@@ -151,7 +151,7 @@ def remove(item: Leftover) -> None:
             "kept: a sync session that could carry the removal appeared meanwhile"
         )
     try:
-        shutil.rmtree(aside)
+        remove_tree(aside)
     except OSError as exc:
         raise click.ClickException(
             f"moved to {aside}, but not fully deleted ({exc}). Delete it by hand."

@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -64,6 +63,7 @@ from cinna.account import (
     load_account_config,
 )
 from cinna.client import AccountClient
+from cinna.platform_compat import remove_tree
 from cinna.errors import (
     AccountConfigNotFoundError,
     EXIT_ERROR,
@@ -674,7 +674,7 @@ def _share_new(
         refuse_secrets(folder)
     except CinnaExit:
         if created_git:
-            shutil.rmtree(folder / ".git", ignore_errors=True)
+            remove_tree(folder / ".git", ignore_errors=True)
         raise
 
     with AccountClient(account_cfg) as client:
@@ -1173,7 +1173,7 @@ class LibrarySource:
 
     def cleanup(self) -> None:
         if self.temporary:
-            shutil.rmtree(self.folder.parent, ignore_errors=True)
+            remove_tree(self.folder.parent, ignore_errors=True)
 
 
 def checkout_for_import(ref: str) -> LibrarySource:
@@ -1198,6 +1198,6 @@ def checkout_for_import(ref: str) -> LibrarySource:
     try:
         clone_agent(agent, target, account_cfg)
     except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp, ignore_errors=True)
         raise
     return LibrarySource(target, agent, temporary=True, contract_from=base)

@@ -7,7 +7,6 @@ and gates `cinna setup` / `cinna sync start` on a version match.
 
 import logging
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -19,6 +18,7 @@ from cinna.client import PlatformClient
 from cinna.config import CinnaConfig, save_config
 from cinna.errors import MutagenNotFoundError, MutagenVersionMismatchError
 from cinna import console
+from cinna.platform_compat import mutagen_install_hint
 from cinna.mutagen_names import MUTAGEN_BIN_ENV, mutagen_binary  # noqa: F401 — re-exported
 
 logger = logging.getLogger("cinna.mutagen_runtime")
@@ -103,22 +103,11 @@ def install_mutagen(required: RequiredMutagen) -> None:
     is a privileged operation the user should authorize. We print the install
     command, wait for confirmation that they've run it, and re-detect.
     """
-    system = platform.system()
-    if system == "Darwin":
-        cmd = "brew install mutagen-io/mutagen/mutagen"
-    elif system == "Linux":
-        cmd = (
-            "See https://mutagen.io/documentation/introduction/installation for "
-            "Linux install instructions (prebuilt tarballs on GitHub releases)."
-        )
-    else:
-        cmd = "Mutagen supports Windows via WSL. See https://mutagen.io/ for details."
-
     console.console.print()
     console.console.print(
         f"Mutagen {required.version} is required for continuous sync."
     )
-    console.console.print(f"  {cmd}")
+    console.console.print(f"  {mutagen_install_hint(required.version)}", soft_wrap=True)
     console.console.print()
 
 

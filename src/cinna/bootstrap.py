@@ -25,6 +25,7 @@ from cinna.config import (
     workspace_dir,
 )
 from cinna.client import PlatformClient
+from cinna.platform_compat import remove_tree
 from cinna.sync import ensure_workspace_dirs, extract_workspace_tarball, read_archive_member
 from cinna.mutagen_runtime import ensure_mutagen_ready
 from cinna import sync_scope, sync_session
@@ -405,18 +406,20 @@ def remove_workspace_artifacts(workspace_root: Path) -> None:
     `cinna agent unsync`. Does NOT touch the sync session or the global
     registry — callers handle those.
     """
-    import shutil
-
     from cinna.context import list_synced_prompt_refs
+    from cinna.logging import close_log
 
     synced_refs = list_synced_prompt_refs(workspace_root)
+    close_log()
 
-    shutil.rmtree(workspace_root / ".cinna", ignore_errors=True)
+    remove_tree(workspace_root / ".cinna", ignore_errors=True)
 
     for f in [*GENERATED_WORKSPACE_FILES, *synced_refs]:
         p = workspace_root / f
-        if p.exists():
-            p.unlink()
+        try:
+            p.unlink(missing_ok=True)
+        except PermissionError as exc:  # Windows: a program has it open
+            console.warn(f"Could not delete {p} ({exc.strerror}). Delete it by hand.")
 
 
 def _maybe_autolink(

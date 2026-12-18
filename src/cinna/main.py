@@ -4,7 +4,6 @@ import logging
 import os
 import platform
 import shlex
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -27,7 +26,9 @@ from cinna.artifacts import artifacts
 from cinna.dashboards import dashboards
 from cinna.delegation import delegation
 from cinna.errors import EXIT_ERROR, CinnaExit, NetworkError
+from cinna.logging import close_log
 from cinna.mutagen_runtime import ensure_mutagen_ready
+from cinna.platform_compat import login_shell, remove_tree
 
 logger = logging.getLogger("cinna.exec")
 
@@ -4490,6 +4491,7 @@ def disconnect_all():
         raise click.Abort()
 
     console.console.print()
+    close_log()  # one of the files to delete
 
     results: list[tuple[str, str, str]] = []  # (label, phase, result)
 
@@ -4513,15 +4515,17 @@ def disconnect_all():
 
             progress.update(task, description=f"Deleting directory — {label}")
             try:
-                shutil.rmtree(ws_dir)
+                remove_tree(ws_dir)
                 results.append((label, "Directory", "deleted"))
             except Exception as e:
                 results.append((label, "Directory", f"failed: {e}"))
             progress.advance(task)
 
     log_file = cwd / "cinna.log"
-    if log_file.exists():
-        log_file.unlink()
+    try:
+        log_file.unlink(missing_ok=True)
+    except PermissionError as exc:  # Windows: another cinna process writes to it
+        results.append(("cinna.log", "File", f"failed: {exc}"))
 
     console.console.print()
     summary = Table(title="Results", border_style="green", title_style="bold green")
@@ -4628,12 +4632,13 @@ def mcp_proxy():
 
 
 def _detect_shell() -> str:
-    """Detect current shell from SHELL env var."""
-    shell_path = os.environ.get("SHELL", "")
-    for name in ("zsh", "bash", "fish"):
-        if name in shell_path:
-            return name
-    return "bash"
+    shell = login_shell()
+    if shell == "powershell":
+        raise click.ClickException(
+            "Completion is not supported in PowerShell. In Git Bash, run "
+            "'cinna completion bash'."
+        )
+    return shell
 
 
 def _install_target(shell: str, script: str) -> tuple[str, str]:
@@ -4657,7 +4662,7 @@ def _install_target(shell: str, script: str) -> tuple[str, str]:
 
 
 def _default_machine_name() -> str:
-    return f"{os.environ.get('USER', 'dev')}'s {platform.node()}"
+    return f"{os.environ.get('USER') or os.environ.get('USERNAME') or 'dev'}'s {platform.node()}"
 
 
 def _resolve_machine_name(name: str | None) -> str:

@@ -22,7 +22,6 @@ import logging
 import os
 import platform
 import re
-import shutil
 import sys
 import time
 import webbrowser
@@ -48,6 +47,7 @@ from cinna.bootstrap import (
 )
 from cinna.cli_version import cli_version_hint, cli_version_label, cli_version_status
 from cinna.client import AccountClient, PlatformClient, drop_token
+from cinna.platform_compat import remove_tree
 from cinna.config import (
     CONFIG_DIR,
     CinnaConfig,
@@ -967,8 +967,6 @@ def _install_context_package(
     Never raises: failures warn and return False (the workspace is fully
     functional without the context package).
     """
-    import shutil
-
     from cinna.sync import extract_workspace_tarball
 
     try:
@@ -985,7 +983,7 @@ def _install_context_package(
 
     context_dir = account_root / "context"
     if replace and context_dir.exists():
-        shutil.rmtree(context_dir)
+        remove_tree(context_dir)
 
     try:
         extracted = extract_workspace_tarball(archive, account_root)
@@ -1765,7 +1763,7 @@ def run_agent_unsync(agent_ref: str, delete_files: bool = False, yes: bool = Fal
             with console.spinner("Syncing local changes first..."):
                 sync_files.detach_synced(config, child_root, clone)
             if workspace_dir(child_root).is_dir():
-                shutil.rmtree(workspace_dir(child_root))
+                remove_tree(workspace_dir(child_root))
     else:
         try:
             sync_session.stop(config)

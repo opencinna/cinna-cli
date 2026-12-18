@@ -57,6 +57,7 @@ import click
 from cinna import console
 from cinna import leftover_credentials
 from cinna import sync_session
+from cinna.platform_compat import upgrade_hint
 from cinna.config import (
     CONFIG_DIR,
     CONFIG_FILE,
@@ -517,7 +518,7 @@ def _cli_version_findings(entries: list[dict]) -> list[Finding]:
                 label,
                 f"cinna-cli {status['installed']} installed, platform pins "
                 f"{status['required']}",
-                f"uv tool install cinna-cli=={status['required']}",
+                upgrade_hint(status["required"]),
                 None,
             )
         )

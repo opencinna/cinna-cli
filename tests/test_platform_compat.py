@@ -1,5 +1,5 @@
-"""What differs between the systems: the ssh launcher, bytes through the real shim, and locks
-between processes."""
+"""What differs between the systems: the ssh launcher, bytes through the real shim, locks
+between processes, deleting, and texts for the user."""
 
 import asyncio
 import hashlib
@@ -245,3 +245,40 @@ def test_the_shim_waits_on_a_non_blocking_stdin():
         os.close(r)
 
     asyncio.run(main())
+
+
+# ── deleting, texts ──────────────────────────────────────────────────────────
+
+
+def test_remove_tree_removes_read_only_files(tmp_path):
+    objects = tmp_path / "clone" / ".git" / "objects"
+    objects.mkdir(parents=True)
+    (objects / "a").write_text("x")
+    (objects / "a").chmod(0o444)
+    platform_compat.remove_tree(tmp_path / "clone")
+    assert not (tmp_path / "clone").exists()
+    with pytest.raises(FileNotFoundError):
+        platform_compat.remove_tree(tmp_path / "clone")
+    platform_compat.remove_tree(tmp_path / "clone", ignore_errors=True)
+
+
+def test_the_windows_install_hint_names_the_pinned_download(monkeypatch):
+    monkeypatch.setattr(platform_compat, "WINDOWS", True)
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    hint = platform_compat.mutagen_install_hint("0.18.1")
+    assert "/releases/download/v0.18.1/mutagen_windows_amd64_v0.18.1.zip" in hint
+    assert "CINNA_MUTAGEN_BIN" in hint and "WSL" not in hint
+    assert "mutagen/releases\n" in platform_compat.mutagen_install_hint(None)
+
+
+def test_completion_says_that_powershell_is_not_supported(monkeypatch):
+    from click.testing import CliRunner
+
+    from cinna.main import cli
+
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(platform_compat, "WINDOWS", True)
+    for args in (["completion"], ["completion", "--install"]):
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 1 and "not supported in PowerShell" in result.output

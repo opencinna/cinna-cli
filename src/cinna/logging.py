@@ -7,6 +7,16 @@ from pathlib import Path
 LOG_FILE = "cinna.log"
 
 
+def close_log() -> None:
+    """Stop writing ``cinna.log``, before a command deletes it: Windows does not delete
+    a file that is open."""
+    root = logging.getLogger("cinna")
+    for handler in list(root.handlers):
+        if isinstance(handler, logging.FileHandler):
+            root.removeHandler(handler)
+            handler.close()
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Configure file logging. Logs to ./cinna.log in the current directory."""
     try:

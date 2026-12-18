@@ -5,8 +5,10 @@ error here, never a silent no-op.
 """
 
 import os
+import platform
 import random
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -101,6 +103,25 @@ def when_free(action, timeout: float = 5.0):
             time.sleep(random.uniform(0.001, 0.01))
 
 
+def remove_tree(folder: Path, ignore_errors: bool = False) -> None:
+    """``shutil.rmtree`` that also removes read-only files on Windows, where git makes
+    its objects read-only and that forbids deleting them."""
+
+    def retry(function, path, error):
+        error = error[1] if isinstance(error, tuple) else error
+        if WINDOWS and isinstance(error, PermissionError):
+            try:
+                os.chmod(path, stat.S_IWRITE)
+                function(path)
+                return
+            except OSError:
+                pass
+        if not ignore_errors:
+            raise error
+
+    shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": retry})
+
+
 # ── streams ──────────────────────────────────────────────────────────────────
 
 
@@ -126,6 +147,67 @@ def utf8_output() -> None:
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
+
+
+# ── texts and tools ──────────────────────────────────────────────────────────
+
+
+def mutagen_install_hint(version: str | None) -> str:
+    """How to install Mutagen on this system; ``version`` is the one the server pins."""
+    if platform.system() == "Darwin":
+        return "brew install mutagen-io/mutagen/mutagen"
+    if not WINDOWS:
+        return (
+            "See https://mutagen.io/documentation/introduction/installation for "
+            "Linux install instructions (prebuilt tarballs on GitHub releases)."
+        )
+    releases = "https://github.com/mutagen-io/mutagen/releases"
+    if version:
+        arch = "arm64" if platform.machine().lower() == "arm64" else "amd64"
+        releases += f"/download/v{version}/mutagen_windows_{arch}_v{version}.zip"
+    return (
+        f"Download {releases}\n"
+        "  and unpack it into a folder of its own. Keep mutagen-agents.tar.gz next to "
+        "mutagen.exe.\n"
+        "  Then add that folder to PATH, or set CINNA_MUTAGEN_BIN to the full path of "
+        "mutagen.exe."
+    )
+
+
+def mutagen_missing_hint(version: str | None) -> str:
+    """How to install Mutagen, for an error that may be read on any system."""
+    if WINDOWS:
+        return mutagen_install_hint(version)
+    return (
+        "Install with:  brew install mutagen-io/mutagen/mutagen\n"
+        "Other platforms: https://mutagen.io/documentation/introduction/installation"
+    )
+
+
+def mutagen_upgrade_hint(version: str) -> str:
+    if WINDOWS:
+        return mutagen_install_hint(version)
+    return "Upgrade with:  brew upgrade mutagen-io/mutagen/mutagen"
+
+
+def upgrade_hint(version: str) -> str:
+    """The command that installs this version of cinna-cli."""
+    command = f"uv tool install cinna-cli=={version}"
+    if WINDOWS:
+        # A newer Python can lack a ready-made pywin32, and files in use stop an
+        # upgrade halfway.
+        command += " --python 3.13 (first stop every cinna process and run 'mutagen daemon stop')"
+    return command
+
+
+def login_shell() -> str:
+    """The user's shell by name. ``powershell`` on Windows, unless started from a shell
+    that sets SHELL, such as Git Bash."""
+    path = os.environ.get("SHELL", "")
+    for name in ("zsh", "bash", "fish"):
+        if name in path:
+            return name
+    return "powershell" if WINDOWS else "bash"
 
 
 # ── the ssh launcher ─────────────────────────────────────────────────────────

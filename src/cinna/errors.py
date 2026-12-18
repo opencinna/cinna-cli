@@ -20,6 +20,8 @@ Exit codes (see ``docs/features/bootstrap_onboarding``):
 
 import click
 
+from cinna.platform_compat import mutagen_missing_hint, mutagen_upgrade_hint
+
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
@@ -289,8 +291,7 @@ class MutagenNotFoundError(CinnaExit):
         msg = "Mutagen is required but was not found on PATH."
         if required_version:
             msg += f" (required version: {required_version})"
-        msg += "\nInstall with:  brew install mutagen-io/mutagen/mutagen"
-        msg += "\nOther platforms: https://mutagen.io/documentation/introduction/installation"
+        msg += f"\n{mutagen_missing_hint(required_version)}"
         super().__init__(
             EXIT_ERROR,
             "mutagen_missing",
@@ -307,7 +308,7 @@ class MutagenVersionMismatchError(CinnaExit):
             EXIT_ERROR,
             "mutagen_mismatch",
             f"Mutagen version mismatch: installed {installed}, platform requires {required}.\n"
-            "Upgrade with:  brew upgrade mutagen-io/mutagen/mutagen",
+            + mutagen_upgrade_hint(required),
             extra={"installed_version": installed, "required_version": required},
         )
 

@@ -1217,7 +1217,7 @@ def finish_credentials_cleanup(config: CinnaConfig, workspace_root: Path) -> Non
         console.warn(f"Keeping {folder}: git tracks files in it. It no longer syncs.")
         return
     try:
-        shutil.rmtree(folder)
+        platform_compat.remove_tree(folder)
     except OSError as exc:
         console.warn(f"Could not remove all of {folder} ({exc}). Delete it by hand.")
         return

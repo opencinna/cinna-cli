@@ -20,6 +20,7 @@ from urllib.request import url2pathname
 import httpx
 
 from cinna import __version__
+from cinna.platform_compat import upgrade_hint
 
 logger = logging.getLogger("cinna.cli_version")
 
@@ -158,13 +159,13 @@ def cli_version_hint(status: dict) -> str | None:
         return (
             f"cinna-cli {status['installed']} is behind the platform pin "
             f"{status['required']} — upgrade with: "
-            f"uv tool install cinna-cli=={status['required']}"
+            f"{upgrade_hint(status['required'])}"
         )
     if state == "ahead":
         return (
             f"cinna-cli {status['installed']} is newer than the platform pin "
             f"{status['required']} (usually fine; pin with: "
-            f"uv tool install cinna-cli=={status['required']})"
+            f"{upgrade_hint(status['required'])})"
         )
     return None
 

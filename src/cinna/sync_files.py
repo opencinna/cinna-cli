@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 
 import click
 
-from cinna import console, sync_scope, sync_session, sync_state
+from cinna import console, platform_compat, sync_scope, sync_session, sync_state
 from cinna.client import PlatformClient
 from cinna.config import CinnaConfig, workspace_dir
 from cinna.errors import EXIT_ERROR, EXIT_USAGE, CinnaExit
@@ -447,7 +447,7 @@ def free_space(config: CinnaConfig, root: Path) -> dict:
                 from cinna.sync_overview import tree_size
 
                 before = tree_size(fetched)
-                shutil.rmtree(fetched, ignore_errors=True)
+                platform_compat.remove_tree(fetched, ignore_errors=True)
                 freed += before - tree_size(fetched)
 
         scope = sync_scope.load(root)
@@ -642,7 +642,7 @@ def delete_local_copy(root: Path, clone: Path) -> list[str]:
     are kept; their names are returned."""
     for name in ("workspace", FETCHED):
         if not (root / name).is_symlink():
-            shutil.rmtree(root / name, ignore_errors=True)
+            platform_compat.remove_tree(root / name, ignore_errors=True)
     (root / ".gitignore").unlink(missing_ok=True)
     if (clone / ".git").exists():
         result = subprocess.run(
@@ -654,7 +654,7 @@ def delete_local_copy(root: Path, clone: Path) -> list[str]:
         )
         changed = [e for e in result.stdout.split("\0") if e and not e.startswith(" D")]
         if result.returncode == 0 and not changed:
-            shutil.rmtree(clone, ignore_errors=True)
+            platform_compat.remove_tree(clone, ignore_errors=True)
     for folder in dict.fromkeys((root, clone)):
         try:
             folder.rmdir()
