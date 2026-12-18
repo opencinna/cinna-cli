@@ -25,6 +25,10 @@ import click
 from rich.console import Console, ConsoleDimensions
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
+from cinna.platform_compat import utf8_output
+
+utf8_output()  # every command imports this module before it prints
+
 # Rich sizes a Console that writes to a pipe at 80 columns — and a pipe is how a
 # coding agent runs the CLI, so ids, slots and model names wrapped mid-word.
 _PIPE_WIDTH = 160

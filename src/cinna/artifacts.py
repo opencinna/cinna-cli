@@ -260,7 +260,7 @@ class ArtifactMemory:
 
     def _load(self) -> dict:
         try:
-            data = json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         published = data.get("published") if isinstance(data, dict) else None
@@ -269,7 +269,8 @@ class ArtifactMemory:
     def _save(self, published: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"version": 1, "published": published}, indent=2) + "\n")
+        document = {"version": 1, "published": published}
+        tmp.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         tmp.replace(self.path)
 
     def lookup(self, source: Path) -> str | None:

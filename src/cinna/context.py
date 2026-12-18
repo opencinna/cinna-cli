@@ -29,7 +29,7 @@ _LOCAL_REF_RE = re.compile(r"\./([A-Z][A-Z0-9_]*\.md)")
 
 def _load_template(name: str) -> str:
     """Load a template file from the templates package."""
-    return importlib.resources.files("cinna.templates").joinpath(name).read_text()
+    return importlib.resources.files("cinna.templates").joinpath(name).read_text(encoding="utf-8")
 
 
 def _sync_prompt_references(
@@ -63,13 +63,13 @@ def _sync_prompt_references(
         if content is None:
             src = src_dir / filename
             if src.is_file():
-                content = src.read_text()
+                content = src.read_text(encoding="utf-8")
         if content is None:
             logger.debug(
                 "Referenced prompt file not available locally or inline: %s", filename
             )
             continue
-        (workspace_root / filename).write_text(content)
+        (workspace_root / filename).write_text(content, encoding="utf-8")
         synced.append(filename)
 
     rewritten = _PROMPT_REF_RE.sub(r"./\1", building_prompt)
@@ -103,7 +103,7 @@ def generate_context_files(
         f"> Regenerated on: {timestamp}\n\n"
         f"{building_prompt}"
     )
-    (workspace_root / "BUILDING_AGENT.md").write_text(building_md)
+    (workspace_root / "BUILDING_AGENT.md").write_text(building_md, encoding="utf-8")
 
     # --- platform skills (kept for the offline CLAUDE.md re-render) ---
     skills = building_context.get("platform_skills")
@@ -140,7 +140,7 @@ def regenerate_claude_md(config: CinnaConfig, workspace_root: Path) -> None:
         .replace("{git_versioning_section}", _git_versioning_reference(config))
         .replace("{dashboards_section}", _dashboards_section(config, workspace_root))
     )
-    (workspace_root / "CLAUDE.md").write_text(claude_md)
+    (workspace_root / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
     write_chat_testing_guide(workspace_root)
     write_git_versioning_guide(workspace_root)
 
@@ -154,7 +154,9 @@ def write_chat_testing_guide(workspace_root: Path) -> None:
     rather than a precise agent prompt. Overwritten on every regenerate so a CLI
     upgrade ships the latest guidance.
     """
-    (workspace_root / "CHAT_TESTING.md").write_text(_load_template("CHAT_TESTING.md"))
+    (workspace_root / "CHAT_TESTING.md").write_text(
+        _load_template("CHAT_TESTING.md"), encoding="utf-8"
+    )
 
 
 def write_git_versioning_guide(workspace_root: Path) -> None:
@@ -167,7 +169,9 @@ def write_git_versioning_guide(workspace_root: Path) -> None:
     reference resolves and the guide is on hand the moment versioning is enabled.
     Overwritten on every regenerate so a CLI upgrade ships the latest guidance.
     """
-    (workspace_root / "GIT_VERSIONING.md").write_text(_load_template("GIT_VERSIONING.md"))
+    (workspace_root / "GIT_VERSIONING.md").write_text(
+        _load_template("GIT_VERSIONING.md"), encoding="utf-8"
+    )
 
 
 # Where the account context package keeps the local agent kit. Platform skills
@@ -211,7 +215,9 @@ def local_kit_path(workspace_root: Path) -> str | None:
     account_root = _account_root_above(workspace_root)
     if account_root is None or account_root == workspace_root.resolve():
         return None
-    return os.path.relpath(account_root / _LOCAL_KIT_DIR, workspace_root.resolve())
+    # Forward slashes: it goes into Markdown and shell examples.
+    kit = os.path.relpath(account_root / _LOCAL_KIT_DIR, workspace_root.resolve())
+    return Path(kit).as_posix()
 
 
 def _dashboards_section(config: CinnaConfig, workspace_root: Path) -> str:
@@ -313,7 +319,9 @@ def generate_mcp_json(config: CinnaConfig, workspace_root: Path) -> None:
             }
         }
     }
-    (workspace_root / ".mcp.json").write_text(json.dumps(mcp_config, indent=2) + "\n")
+    (workspace_root / ".mcp.json").write_text(
+        json.dumps(mcp_config, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def generate_opencode_json(config: CinnaConfig, workspace_root: Path) -> None:
@@ -331,7 +339,7 @@ def generate_opencode_json(config: CinnaConfig, workspace_root: Path) -> None:
         }
     }
     (workspace_root / "opencode.json").write_text(
-        json.dumps(opencode_config, indent=2) + "\n"
+        json.dumps(opencode_config, indent=2) + "\n", encoding="utf-8"
     )
 
 
@@ -358,7 +366,7 @@ def list_synced_prompt_refs(workspace_root: Path) -> list[str]:
 
     building_md = workspace_root / "BUILDING_AGENT.md"
     if building_md.is_file():
-        content = building_md.read_text()
+        content = building_md.read_text(encoding="utf-8")
         for name in _LOCAL_REF_RE.findall(content):
             if name == "BUILDING_AGENT.md":
                 continue
@@ -392,7 +400,7 @@ workspace/*.pyc
 """
     gitignore = workspace_root / ".gitignore"
     if not gitignore.exists():
-        gitignore.write_text(content)
+        gitignore.write_text(content, encoding="utf-8")
 
 
 def _format_mcp_tools(config: CinnaConfig) -> str:

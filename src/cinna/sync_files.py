@@ -531,7 +531,12 @@ def _require_git_pushed(clone: Path) -> None:
         (["log", "--branches", "HEAD", "--not", "--remotes", "--oneline"], "commits that are not pushed"),
         (["stash", "list"], "stashed changes"),
     ):
-        result = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True)
+        result = subprocess.run(
+            ["git", "-C", str(clone), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
         if result.returncode != 0 or result.stdout.strip():
             raise _unsynced(f"Its git folder has {what}.", result.stdout.splitlines())
 
@@ -643,7 +648,9 @@ def delete_local_copy(root: Path, clone: Path) -> list[str]:
         result = subprocess.run(
             ["git", "-C", str(clone), "status", "--porcelain", "-z", "--untracked-files=all",
              "--ignored", "--no-renames"],
-            capture_output=True, text=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
         )
         changed = [e for e in result.stdout.split("\0") if e and not e.startswith(" D")]
         if result.returncode == 0 and not changed:

@@ -116,6 +116,18 @@ def plain_reads(fd: int) -> None:
         os.set_blocking(fd, True)
 
 
+def utf8_output() -> None:
+    """Make stdout and stderr UTF-8.
+
+    On Windows a pipe gets the local code page: printing "✓" then raises, and a program
+    that reads our JSON gets other bytes than on macOS and Linux.
+    """
+    if WINDOWS:
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
+
+
 # ── the ssh launcher ─────────────────────────────────────────────────────────
 
 

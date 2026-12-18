@@ -207,6 +207,7 @@ def run_git(
         env=env,
         capture_output=capture,
         text=True,
+        encoding="utf-8",
         check=check,
         **({"input": stdin} if stdin is not None else {}),
     )
@@ -370,14 +371,14 @@ def _warn_tracked_credentials(clone: Path, subdir: str | None) -> None:
     )
     seen = _git_path(clone, "cinna-credentials-warned")
     names = "\n".join(tracked)
-    if not tracked or (seen.is_file() and seen.read_text() == names):
+    if not tracked or (seen.is_file() and seen.read_text(encoding="utf-8") == names):
         return
     console.warn(
         "This repository tracks files in credentials/. cinna leaves them as "
         "committed and will not commit changes to them: "
         + ", ".join(escape(t) for t in tracked)
     )
-    seen.write_text(names)
+    seen.write_text(names, encoding="utf-8")
 
 
 def tracked_under(folder: Path) -> list[str] | None:
@@ -769,14 +770,14 @@ def _write_local_excludes(
     exclude = clone / ".git" / "info" / "exclude"
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        existing = exclude.read_text() if exclude.exists() else ""
+        existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
         idx = existing.find(_EXCLUDE_MARKER)
         if idx != -1:  # drop our previously-written block (kept at EOF)
             existing = existing[:idx]
         head = existing.rstrip("\n")
         block = "\n".join([_EXCLUDE_MARKER, *patterns])
         out = (head + "\n\n" if head else "") + block + "\n"
-        exclude.write_text(out)
+        exclude.write_text(out, encoding="utf-8")
     except OSError as exc:
         logger.debug("Could not write .git/info/exclude: %s", exc)
 

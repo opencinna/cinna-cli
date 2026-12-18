@@ -280,7 +280,7 @@ def run_connection_spec(agent_ref: str, connection_ref: str, output: str | None)
 
     rendered = json.dumps(spec, indent=2)
     if output:
-        Path(output).write_text(rendered + "\n")
+        Path(output).write_text(rendered + "\n", encoding="utf-8")
         version = (spec.get("info") or {}).get("version") if isinstance(spec, dict) else None
         console.status(f"Spec written to {output}")
         if version:
@@ -299,7 +299,7 @@ def run_connection_spec(agent_ref: str, connection_ref: str, output: str | None)
 def _read_json_source(source: str, flag: str):
     """``FILE`` or ``-`` (stdin) → parsed JSON."""
     try:
-        text = sys.stdin.read() if source == "-" else Path(source).read_text()
+        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
     except OSError as exc:
         raise click.UsageError(f"{flag}: cannot read {source}: {exc}")
     try:

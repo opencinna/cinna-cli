@@ -123,6 +123,7 @@ def _run_mutagen(
         env=_mutagen_env(config),
         capture_output=capture,
         text=True,
+        encoding="utf-8",
         check=check,
     )
 
@@ -240,13 +241,13 @@ def _root_id(workspace: Path, create: bool = False) -> str | None:
     which never syncs, so it goes when the folder does."""
     path = workspace / ".cinna" / "root-id"
     try:
-        return path.read_text().strip() or None
+        return path.read_text(encoding="utf-8").strip() or None
     except OSError:
         if not create:
             return None
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(uuid.uuid4().hex)
-    return path.read_text().strip()
+    path.write_text(uuid.uuid4().hex, encoding="utf-8")
+    return path.read_text(encoding="utf-8").strip()
 
 
 def _must_not_run(session: dict) -> bool:
@@ -1124,7 +1125,7 @@ def _migrate_locked(config: CinnaConfig) -> None:
             )
         else:
             marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text(json.dumps({"fingerprint": fingerprint}))
+            marker.write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
 
     if narrowed:
         _check_sizes(config, workspace_root)
@@ -1199,7 +1200,7 @@ def finish_credentials_cleanup(config: CinnaConfig, workspace_root: Path) -> Non
         logger.warning("credentials cleanup postponed: no session with the ignore list")
         return
     try:
-        expected = json.loads(marker.read_text()).get("fingerprint")
+        expected = json.loads(marker.read_text(encoding="utf-8")).get("fingerprint")
     except (ValueError, AttributeError):
         expected = None
     current = credentials_fingerprint(workspace_root)

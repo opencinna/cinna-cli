@@ -121,7 +121,7 @@ def load_manifest(source: Path) -> dict:
             f"one with 'python3 .cinna-kit/tools/kit.py new <slug>'."
         )
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise click.ClickException(f"{path} is not valid JSON: {exc}")
     if not isinstance(data, dict):
@@ -503,7 +503,7 @@ def pyproject_dependencies(source: Path) -> list[str]:
     path = source / "pyproject.toml"
     if not path.is_file():
         return []
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     try:
         import tomllib
     except ModuleNotFoundError:
@@ -619,7 +619,7 @@ def write_manifest(agent_dir: Path, manifest: dict) -> tuple[dict, bool]:
 
     path = agent_dir / MANIFEST_FILENAME
     serialised = kit_contract.serialise(document)
-    changed = path.read_text() != serialised
+    changed = path.read_text(encoding="utf-8") != serialised
     # Not rewritten when the bytes would be identical. The manifest is a member
     # of the hashed tree, so a pointless rewrite is a pointless hash move.
     if changed:
@@ -903,7 +903,7 @@ def run_agent_import(
     console.step(5, TOTAL_STEPS, f"Copying {len(files)} file(s) into the workspace...")
     copy_tree(source, dest, files)
     if requirements:
-        (dest / REQUIREMENTS_FILENAME).write_text(requirements)
+        (dest / REQUIREMENTS_FILENAME).write_text(requirements, encoding="utf-8")
         _line(f"  Generated {REQUIREMENTS_FILENAME}.")
 
     # [6/9] Push
@@ -1124,7 +1124,7 @@ def _write_prompts_and_metadata(
         if not prompt_path.is_file():
             console.warn(f"Prompt file '{rel}' is missing — skipping {field}.")
             continue
-        text = prompt_path.read_text().strip()
+        text = prompt_path.read_text(encoding="utf-8").strip()
         if not text:
             console.warn(f"Prompt file '{rel}' is empty — skipping {field}.")
             continue

@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -110,7 +111,7 @@ class Matcher:
             body = raw[1:] if negated else raw
             folder_only = body.endswith("/")
             anchored = body.startswith("/")
-            body = os.path.normpath(body.strip("/")) if body.strip("/") else ""
+            body = posixpath.normpath(body.strip("/")) if body.strip("/") else ""
             if not body:
                 continue
             self._rules.append(
@@ -348,20 +349,24 @@ def _state_file(workspace_root: Path) -> Path:
     return config_dir(workspace_root) / "sync" / "held-back.json"
 
 
+def _write_state(path: Path, data: dict) -> None:
+    """Write a file under ``.cinna/sync/`` in one step, so that no reader sees half."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
 def load_held(workspace_root: Path) -> list[Held]:
     try:
-        items = json.loads(_state_file(workspace_root).read_text())["held"]
+        items = json.loads(_state_file(workspace_root).read_text(encoding="utf-8"))["held"]
         return [Held(str(i["path"]), int(i["size"]), bool(i.get("is_file"))) for i in items]
     except (OSError, ValueError, KeyError, TypeError):
         return []
 
 
 def save_held(workspace_root: Path, held: list[Held]) -> None:
-    path = _state_file(workspace_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"held": [vars(h) for h in held]}, indent=2) + "\n")
-    tmp.replace(path)
+    _write_state(_state_file(workspace_root), {"held": [vars(h) for h in held]})
 
 
 def load(workspace_root: Path) -> Scope:

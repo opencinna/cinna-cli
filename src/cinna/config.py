@@ -119,7 +119,7 @@ def load_config(workspace_root: Path | None = None) -> CinnaConfig:
     config_path = workspace_root / CONFIG_DIR / CONFIG_FILE
     if not config_path.is_file():
         raise ConfigNotFoundError()
-    data = json.loads(config_path.read_text())
+    data = json.loads(config_path.read_text(encoding="utf-8"))
     ks_list = [KnowledgeSource(**ks) for ks in data.pop("knowledge_sources", [])]
     git_raw = data.pop("git", None)
     git = None
@@ -139,7 +139,7 @@ def save_config(config: CinnaConfig, workspace_root: Path) -> None:
     cfg_dir = workspace_root / CONFIG_DIR
     cfg_dir.mkdir(parents=True, exist_ok=True)
     data = asdict(config)
-    (cfg_dir / CONFIG_FILE).write_text(json.dumps(data, indent=2) + "\n")
+    (cfg_dir / CONFIG_FILE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
 def config_dir(workspace_root: Path) -> Path:

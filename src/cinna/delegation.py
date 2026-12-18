@@ -121,7 +121,7 @@ def _session_id_from_context() -> str:
     ``session_context.json`` in the cwd)."""
     context = Path(os.getenv("CINNA_SESSION_CONTEXT_PATH") or "session_context.json")
     try:
-        data = json.loads(context.read_text())
+        data = json.loads(context.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise _no_session() from error
     session_id = data.get("backend_session_id") if isinstance(data, dict) else None

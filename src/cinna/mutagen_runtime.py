@@ -57,6 +57,7 @@ def detect_local_mutagen() -> InstalledMutagen | None:
             [path, "version"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=5,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):

@@ -278,7 +278,7 @@ def library_remote(folder: Path) -> LibraryRemote | None:
 
 def _manifest_id(folder: Path) -> str | None:
     try:
-        data = json.loads((folder / MANIFEST_FILENAME).read_text())
+        data = json.loads((folder / MANIFEST_FILENAME).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     value = data.get("id") if isinstance(data, dict) else None
@@ -318,7 +318,7 @@ def write_local_excludes(folder: Path) -> None:
     """
     exclude = folder / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    existing = exclude.read_text() if exclude.exists() else ""
+    existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
     idx = existing.find(_EXCLUDE_MARKER)
     if idx != -1:
         existing = existing[:idx]
@@ -326,7 +326,7 @@ def write_local_excludes(folder: Path) -> None:
     block = "\n".join(
         [_EXCLUDE_MARKER, *(f"/{p}" for p in LOCAL_ONLY), *_LOG_PATTERNS]
     )
-    exclude.write_text((head + "\n\n" if head else "") + block + "\n")
+    exclude.write_text((head + "\n\n" if head else "") + block + "\n", encoding="utf-8")
 
 
 # ── git, the fail-loud way ──────────────────────────────────────────────────

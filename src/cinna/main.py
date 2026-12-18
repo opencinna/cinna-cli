@@ -4590,6 +4590,7 @@ def completion(shell: str | None, install: bool):
             ["cinna"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             env={**os.environ, env_var: source_cmd},
         )
         script = result.stdout.strip()
@@ -4599,11 +4600,11 @@ def completion(shell: str | None, install: bool):
         rc_file, snippet = _install_target(shell, script)
         rc = Path(rc_file).expanduser()
 
-        if rc.exists() and "cinna completion" in rc.read_text():
+        if rc.exists() and "cinna completion" in rc.read_text(encoding="utf-8"):
             console.status(f"Completion already installed in {rc_file}")
             return
 
-        with open(rc, "a") as f:
+        with open(rc, "a", encoding="utf-8") as f:
             f.write(f"\n# cinna CLI completion\n{snippet}\n")
         console.status(f"Completion installed in {rc_file}. Restart your shell or run:")
         console.console.print(f"  source {rc_file}")
@@ -4612,6 +4613,7 @@ def completion(shell: str | None, install: bool):
             ["cinna"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             env={**os.environ, env_var: source_cmd},
         )
         click.echo(result.stdout)

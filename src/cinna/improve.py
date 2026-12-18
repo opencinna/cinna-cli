@@ -849,7 +849,7 @@ def _archive_kind(destination: Path, extracted) -> str:
     archive has a top-level ``request.md``.
     """
     try:
-        metadata = json.loads((destination / "metadata.json").read_text())
+        metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
         if isinstance(metadata, dict) and metadata.get("kind"):
             return str(metadata["kind"])
     except (OSError, ValueError):

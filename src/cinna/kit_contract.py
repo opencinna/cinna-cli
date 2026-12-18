@@ -176,7 +176,7 @@ def load_layout(kit_root: Path | None) -> dict:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         console.warn(f"Ignoring unreadable {path}: {exc}")
         return {}
@@ -260,7 +260,7 @@ def kit_contract_version(kit_root: Path | None) -> str | None:
     index = kit_root / KIT_INDEX
     if index.is_file():
         try:
-            data = json.loads(index.read_text())
+            data = json.loads(index.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             data = None
         if isinstance(data, dict):
@@ -270,7 +270,7 @@ def kit_contract_version(kit_root: Path | None) -> str | None:
     fallback = kit_root / CONTRACT_VERSION_FILENAME
     if fallback.is_file():
         try:
-            text = fallback.read_text().strip()
+            text = fallback.read_text(encoding="utf-8").strip()
         except OSError:
             return None
         # An unrendered template token is not a version.
@@ -796,7 +796,7 @@ def read_publications(agent_dir: Path) -> list[dict] | None:
     if not path.is_file():
         return []
     try:
-        document = json.loads(path.read_text())
+        document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(document, dict):

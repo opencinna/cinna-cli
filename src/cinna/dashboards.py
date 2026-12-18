@@ -287,7 +287,7 @@ def parse_params(pairs: tuple[str, ...] | list[str], params_json: str | None = N
             path = Path(raw[1:]).expanduser()
             if not path.is_file():
                 raise click.UsageError(f"--params: no such file: {path}")
-            raw = path.read_text()
+            raw = path.read_text(encoding="utf-8")
         try:
             loaded = json.loads(raw)
         except ValueError as exc:
@@ -690,7 +690,7 @@ def prepare_dashboard_chat(
             path = Path(raw[1:]).expanduser()
             if not path.is_file():
                 raise click.UsageError(f"--context: no such file: {path}")
-            raw = path.read_text()
+            raw = path.read_text(encoding="utf-8")
         try:
             loaded = json.loads(raw)
         except ValueError as exc:
@@ -1602,7 +1602,7 @@ def survey_local_components(
         folder = source / Path(rel).parent
         warnings: list[str] = []
         try:
-            spec = json.loads((source / rel).read_text())
+            spec = json.loads((source / rel).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             spec = None
             warnings.append("component.json is not valid JSON")

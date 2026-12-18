@@ -124,7 +124,7 @@ def load_account_config(account_root: Path | None = None) -> AccountConfig:
     path = account_config_path(account_root)
     if not path.is_file():
         raise AccountConfigNotFoundError()
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     known_fields = set(AccountConfig.__dataclass_fields__)
     data = {k: v for k, v in data.items() if k in known_fields}
     return AccountConfig(**data)
@@ -135,7 +135,7 @@ def save_account_config(config: AccountConfig, account_root: Path) -> None:
     cfg_dir = account_root / CONFIG_DIR
     cfg_dir.mkdir(parents=True, exist_ok=True)
     path = account_config_path(account_root)
-    path.write_text(json.dumps(asdict(config), indent=2) + "\n")
+    path.write_text(json.dumps(asdict(config), indent=2) + "\n", encoding="utf-8")
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -219,7 +219,7 @@ def _prompt_account_dir(default: str) -> str:
     if not sys.stdout.isatty():
         return default
     try:
-        with open("/dev/tty", "r+") as tty:
+        with open("/dev/tty", "r+", encoding="utf-8") as tty:
             tty.write(f"Workspace folder name [{default}]: ")
             tty.flush()
             line = tty.readline()
@@ -395,7 +395,7 @@ def local_context_package_version(account_root: Path) -> str | None:
     """
     path = account_root / "context" / CONTEXT_VERSION_FILE
     try:
-        return path.read_text().strip() or None
+        return path.read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
 
@@ -820,7 +820,7 @@ def _load_account_template() -> str:
     return (
         importlib.resources.files("cinna.templates")
         .joinpath("ACCOUNT_CLAUDE.md.template")
-        .read_text()
+        .read_text(encoding="utf-8")
     )
 
 
@@ -848,7 +848,7 @@ def _write_account_claude_settings(account_root: Path) -> None:
     settings_path = account_root / ".claude" / "settings.json"
     if settings_path.exists():
         try:
-            settings = json.loads(settings_path.read_text())
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
         permissions = settings.get("permissions") if isinstance(settings, dict) else None
@@ -864,7 +864,7 @@ def _write_account_claude_settings(account_root: Path) -> None:
         missing = [rule for rule in deny if rule not in existing]
         if missing:
             existing.extend(missing)
-            settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+            settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
         return
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings = {
@@ -874,7 +874,7 @@ def _write_account_claude_settings(account_root: Path) -> None:
             "deny": deny,
         },
     }
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
 
 def _write_account_mcp_config(account_root: Path) -> None:
@@ -904,7 +904,9 @@ def _write_account_mcp_config(account_root: Path) -> None:
             }
         }
     }
-    (account_root / ".mcp.json").write_text(json.dumps(mcp_json, indent=2) + "\n")
+    (account_root / ".mcp.json").write_text(
+        json.dumps(mcp_json, indent=2) + "\n", encoding="utf-8"
+    )
 
     opencode_json = {
         "mcp": {
@@ -917,7 +919,8 @@ def _write_account_mcp_config(account_root: Path) -> None:
         }
     }
     (account_root / "opencode.json").write_text(
-        json.dumps(opencode_json, indent=2) + "\n"
+        json.dumps(opencode_json, indent=2) + "\n",
+        encoding="utf-8",
     )
 
 
@@ -937,7 +940,7 @@ def _write_account_claude_md(account_root: Path, config: AccountConfig) -> None:
         .replace("{timestamp}", timestamp)
         .replace("{frontend_url}", config.frontend_url)
     )
-    (account_root / "CLAUDE.md").write_text(claude_md)
+    (account_root / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
 
     # Companion testing guide (loaded by the orchestrator only when it tests an
     # agent via `cinna chat`). Bundled + overwritten, like the orchestrator guide.
@@ -2042,7 +2045,7 @@ def run_agent_api_spec(agent_ref: str, output: str | None) -> None:
 
     rendered = json.dumps(spec, indent=2)
     if output:
-        Path(output).write_text(rendered + "\n")
+        Path(output).write_text(rendered + "\n", encoding="utf-8")
         console.status(f"Spec written to {output}")
     else:
         # Plain stdout (no rich decoration) so it pipes / parses cleanly.
@@ -4003,7 +4006,7 @@ def run_api(
     elif data_file is not None:
         file_path = Path(data_file[1:] if data_file.startswith("@") else data_file)
         try:
-            json_body = json.loads(file_path.read_text())
+            json_body = json.loads(file_path.read_text(encoding="utf-8"))
         except OSError as e:
             raise click.ClickException(f"Could not read --data file: {e}")
         except json.JSONDecodeError as e:
