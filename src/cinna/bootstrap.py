@@ -20,6 +20,7 @@ from cinna.config import (
     find_workspace_root,
     load_config,
     save_config,
+    list_agent_registry,
     upsert_agent_registry,
     workspace_dir,
 )
@@ -93,6 +94,7 @@ def _exchange_setup_token(
     Wraps the HTTP call in a uniform ClickException on failure so both
     `setup` and `set-token` report errors the same way.
     """
+    list_agent_registry()  # a damaged one fails here, before the one-time token is used
     setup_url = f"{platform_url.rstrip('/')}/cli-setup/{token}"
     machine_info = f"{platform.system()}/{platform.machine()}"
     logger.info("Exchanging setup token at %s", setup_url)

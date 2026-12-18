@@ -1,13 +1,18 @@
 """Tests for config module."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from cinna import config as config_module
+from cinna import platform_compat
 from cinna.config import (
     CinnaConfig,
     agents_registry_path,
     find_workspace_root,
+    list_agent_registry,
     load_config,
     lookup_agent_registry,
     remove_agent_registry,
@@ -17,7 +22,9 @@ from cinna.config import (
     upsert_agent_registry,
     workspace_dir,
 )
-from cinna.errors import ConfigNotFoundError
+from cinna.errors import ConfigNotFoundError, RegistryError
+
+from .conftest import needs_posix_modes
 
 
 def test_save_and_load_config(tmp_path, sample_config):
@@ -174,18 +181,66 @@ def test_agent_registry_lookup_missing_returns_none():
     assert lookup_agent_registry("not-there") is None
 
 
+@needs_posix_modes
 def test_agent_registry_file_is_locked_down(tmp_path):
     upsert_agent_registry("agent-a", "http://h", "tok", tmp_path / "a")
     mode = agents_registry_path().stat().st_mode & 0o777
     assert mode == 0o600, f"registry holds JWTs; must be 0600, got {oct(mode)}"
 
 
-def test_agent_registry_survives_corrupt_file():
-    # Write junk to the file — next read should treat it as empty, not crash.
+REGISTER_15_AGENTS = """
+import sys
+from pathlib import Path
+from cinna import config
+config.GLOBAL_STATE_DIR = Path(sys.argv[1])
+for i in range(15):
+    agent_id = f"{sys.argv[2]}-{i}"
+    config.upsert_agent_registry(agent_id, "http://h", "t", Path("w"))
+    assert config.lookup_agent_registry(agent_id)
+"""
+
+
+def test_processes_that_register_at_once_lose_no_agent():
+    home = str(config_module.GLOBAL_STATE_DIR)
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", REGISTER_15_AGENTS, home, str(n)],
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for n in range(4)
+    ]
+    errors = [p.communicate(timeout=60)[1] for p in processes]
+    assert [p.returncode for p in processes] == [0] * 4, errors
+    assert len(list_agent_registry()) == 60
+
+
+@pytest.mark.parametrize("content", ["", "{not json", "[]", '{"a": 1}', "\ufeff{}"])
+def test_a_damaged_registry_is_an_error_and_stays_as_it_is(content, tmp_path):
     path = agents_registry_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{not valid json")
-    assert lookup_agent_registry("whatever") is None
-    # And upserting should recover.
-    upsert_agent_registry("agent-a", "http://h", "tok", Path("/tmp/a"))
-    assert lookup_agent_registry("agent-a") is not None
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(RegistryError):
+        list_agent_registry()
+    with pytest.raises(RegistryError):
+        upsert_agent_registry("b", "http://h", "t", tmp_path)
+    assert path.read_text(encoding="utf-8") == content
+
+
+def test_a_registry_that_stays_locked_is_an_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(config_module, "REGISTRY_LOCK_TIMEOUT", 0.1)
+    with open(agents_registry_path().with_suffix(".lock"), "a+") as fh:
+        platform_compat.lock_file(fh)
+        with pytest.raises(RegistryError, match="locked"):
+            upsert_agent_registry("b", "http://h", "t", tmp_path)
+    upsert_agent_registry("b", "http://h", "t", tmp_path)
+
+
+def test_a_damaged_registry_does_not_cost_the_setup_token(monkeypatch):
+    import httpx
+
+    from cinna.bootstrap import _exchange_setup_token
+
+    agents_registry_path().write_text("{", encoding="utf-8")
+    monkeypatch.setattr(httpx, "post", lambda *_a, **_k: pytest.fail("the token was sent"))
+    with pytest.raises(RegistryError):
+        _exchange_setup_token("https://p", "t", "laptop")

@@ -140,6 +140,19 @@ class ConfigNotFoundError(CinnaExit):
         )
 
 
+class RegistryError(CinnaExit):
+    """``~/.cinna/agents.json`` cannot be read or changed. Never taken as empty."""
+
+    def __init__(self, path, reason: str):
+        super().__init__(
+            EXIT_ERROR,
+            "registry_unreadable",
+            f"The list of agents on this computer, {path}, cannot be used: {reason}\n"
+            "The file was left as it is. If it is damaged, move it away and run "
+            "'cinna sync push' in each agent's folder to add the agent again.",
+        )
+
+
 class AccountConfigNotFoundError(CinnaExit):
     """No .cinna/account.json found. User needs to run account setup."""
 

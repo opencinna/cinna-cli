@@ -367,11 +367,16 @@ def _resolve_credentials(agent_id: str) -> tuple[str, str]:
     """
     try:
         from cinna.config import lookup_agent_registry
+        from cinna.errors import RegistryError
     except ImportError as exc:
         sys.stderr.write(f"cinna-sync-ssh: cannot import cinna.config: {exc}\n")
         sys.exit(2)
 
-    entry = lookup_agent_registry(agent_id)
+    try:
+        entry = lookup_agent_registry(agent_id)
+    except RegistryError as exc:
+        sys.stderr.write(f"cinna-sync-ssh: {exc.message}\n")
+        sys.exit(2)
     if entry:
         token = entry.get("cli_token")
         url = entry.get("platform_url")

@@ -1,12 +1,15 @@
 """Manages .cinna/config.json — the single source of truth for CLI state."""
 
+import contextlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 
-from cinna.errors import ConfigNotFoundError
+from cinna.errors import ConfigNotFoundError, RegistryError
+from cinna.platform_compat import lock_file, unlock_file, when_free
 
 CONFIG_DIR = ".cinna"
 CONFIG_FILE = "config.json"
@@ -168,6 +171,7 @@ def build_dir(workspace_root: Path) -> Path:
 # daemon's own env is captured once at start.
 
 _registry_lock = threading.Lock()
+REGISTRY_LOCK_TIMEOUT = 30.0  # a change takes milliseconds
 
 # Sentinel for ``upsert_agent_registry(git=...)``: distinguishes "caller didn't
 # touch git" (preserve whatever block is already stored) from an explicit
@@ -181,28 +185,61 @@ def agents_registry_path() -> Path:
     return GLOBAL_STATE_DIR / AGENTS_REGISTRY_FILE
 
 
-def _read_registry() -> dict:
+@contextlib.contextmanager
+def _registry_change():
+    """The registry, read and written back as one step across threads and processes.
+
+    Yields the entries to change. Nothing is written when the block raises. Readers
+    need no lock, because the file is replaced in one step.
+    """
     path = agents_registry_path()
-    if not path.is_file():
-        return {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _registry_lock, open(path.with_suffix(".lock"), "a+") as fh:
+        deadline = time.monotonic() + REGISTRY_LOCK_TIMEOUT
+        while True:
+            try:
+                lock_file(fh)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RegistryError(path, "another cinna process keeps it locked") from None
+                time.sleep(0.02)
+        try:
+            data = _read_registry()
+            before = dict(data)
+            yield data
+            if data != before:
+                _write_registry(data)
+        finally:
+            unlock_file(fh)
+
+
+def _read_registry() -> dict[str, dict]:
+    """No file is an empty registry. One that cannot be read is an error: taken as
+    empty, the next write would drop the credentials of every other agent."""
+    path = agents_registry_path()
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(when_free(lambda: path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        raise RegistryError(path, str(exc)) from exc
+    if not isinstance(data, dict) or not all(isinstance(e, dict) for e in data.values()):
+        raise RegistryError(path, "it does not hold a list of agents")
+    return data
 
 
 def _write_registry(data: dict) -> None:
     path = agents_registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     # Restrict perms: the file holds long-lived CLI JWTs.
     try:
         os.chmod(tmp, 0o600)
     except OSError:
         pass
-    tmp.replace(path)
+    when_free(lambda: tmp.replace(path))
 
 
 def upsert_agent_registry(
@@ -231,8 +268,7 @@ def upsert_agent_registry(
     - ``dict`` → set/replace the git block (``cinna git link``).
     - ``None`` → explicitly clear it (``cinna git unlink``).
     """
-    with _registry_lock:
-        data = _read_registry()
+    with _registry_change() as data:
         entry = {
             "platform_url": platform_url,
             "cli_token": cli_token,
@@ -241,23 +277,19 @@ def upsert_agent_registry(
         if frontend_url:
             entry["frontend_url"] = frontend_url
         if git is _PRESERVE_GIT:
-            prev = data.get(agent_id)
-            if isinstance(prev, dict) and prev.get("git"):
+            prev = data.get(agent_id) or {}
+            if prev.get("git"):
                 entry["git"] = prev["git"]
         elif git:
             entry["git"] = git
         # git is None → omit the block (explicit clear).
         data[agent_id] = entry
-        _write_registry(data)
 
 
 def remove_agent_registry(agent_id: str) -> None:
     """Drop an agent's entry. No-op if it wasn't present."""
-    with _registry_lock:
-        data = _read_registry()
-        if agent_id in data:
-            del data[agent_id]
-            _write_registry(data)
+    with _registry_change() as data:
+        data.pop(agent_id, None)
 
 
 def lookup_agent_registry(agent_id: str) -> dict | None:
