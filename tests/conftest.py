@@ -1,5 +1,8 @@
 """Shared test fixtures."""
 
+import os
+import tempfile
+
 import pytest
 from pathlib import Path
 
@@ -7,7 +10,25 @@ from cinna import config as config_module
 from cinna import console as console_module
 from cinna import messages_send as messages_send_module
 from cinna import sync_session as sync_session_module
+from cinna import sync_state as sync_state_module
 from cinna.config import CinnaConfig, KnowledgeSource, save_config
+
+
+def _can_symlink() -> bool:
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(tmp, os.path.join(tmp, "link"))
+        except OSError:
+            return False
+    return True
+
+
+needs_symlinks = pytest.mark.skipif(
+    not _can_symlink(), reason="this user may not create symlinks (Windows without developer mode)"
+)
+needs_posix_modes = pytest.mark.skipif(
+    os.name == "nt", reason="Windows has no POSIX file modes: chmod only sets read-only"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +80,15 @@ def reset_console_modes():
     yield
     console_module.set_json_mode(False)
     console_module.set_no_input(False)
+
+
+@pytest.fixture(autouse=True)
+def no_dev_left_open():
+    """Starting a session in the foreground marks ``cinna dev`` as open until the
+    process ends; never let one test's mark leak into the next."""
+    yield
+    for agent_id in list(sync_state_module._dev_files):
+        sync_state_module.clear_foreground(agent_id)
 
 
 @pytest.fixture

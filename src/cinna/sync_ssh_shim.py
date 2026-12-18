@@ -20,13 +20,18 @@ Credential resolution (per invocation, keyed by argv agent_id):
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Sequence
 from urllib.parse import urlparse
+
+from cinna.platform_compat import DETACHED, plain_reads
 
 
 def _extract_agent_id(host: str) -> str | None:
@@ -173,7 +178,7 @@ def _start_pause(agent_id: str) -> subprocess.Popen | None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=_mutagen_env(),
-            start_new_session=True,
+            **DETACHED,
         )
     except OSError as exc:
         sys.stderr.write(f"cinna-sync-ssh: could not pause the session: {exc}\n")
@@ -200,6 +205,40 @@ async def _pause_and_wait(
         if waited >= PAUSE_GRACE_SECONDS or (waited >= PAUSE_MIN_SECONDS and talking.is_set()):
             return
         await asyncio.sleep(0.05)
+
+
+class _StdinReader:
+    """Our stdin, read by a thread: Windows cannot wait for a pipe in the event loop.
+
+    ``os.read`` and not ``sys.stdin.buffer``: a thread blocked in the buffered reader
+    can crash the interpreter's shutdown. The queue is bounded, so a slow WebSocket
+    still slows Mutagen down.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, fd: int = 0):
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
+        self._loop = loop
+        self._fd = fd
+        plain_reads(fd)
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self) -> None:
+        data = b"x"
+        while data:
+            try:
+                data = os.read(self._fd, 65536)
+            except OSError:
+                data = b""
+            put = self._queue.put(data)
+            try:
+                asyncio.run_coroutine_threadsafe(put, self._loop).result()
+            except (RuntimeError, concurrent.futures.CancelledError):
+                put.close()
+                return  # the loop has ended
+
+    async def read(self) -> bytes:
+        """The next block, or ``b""`` at the end."""
+        return await self._queue.get()
 
 
 async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
@@ -245,16 +284,13 @@ async def _run(ws_url: str, token: str, preamble: dict, agent_id: str) -> int:
             pass  # closed right after the accept; the pumps below see the code
 
         loop = asyncio.get_running_loop()
-        stdin_reader = asyncio.StreamReader()
-        await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(stdin_reader), sys.stdin.buffer
-        )
+        stdin_reader = _StdinReader(loop)
         stdout_fd = sys.stdout.buffer
 
         async def stdin_to_ws() -> None:
             try:
                 while True:
-                    data = await stdin_reader.read(65536)
+                    data = await stdin_reader.read()
                     if not data:
                         break
                     if ws_closed.is_set():
@@ -359,7 +395,24 @@ def _resolve_credentials(agent_id: str) -> tuple[str, str]:
     sys.exit(2)
 
 
+def _use_saved_mutagen_path() -> None:
+    """The daemon that starts us may have neither ``CINNA_MUTAGEN_BIN`` nor the user's
+    PATH, so the CLI saves where Mutagen is. A value of the daemon's own wins unless
+    it has become stale."""
+    from cinna.config import GLOBAL_STATE_DIR
+    from cinna.mutagen_names import MUTAGEN_BIN_ENV, MUTAGEN_PATH_FILE
+
+    if shutil.which(os.environ.get(MUTAGEN_BIN_ENV, "").strip()):
+        return
+    try:
+        saved = (GLOBAL_STATE_DIR / "mutagen-ssh" / MUTAGEN_PATH_FILE).read_text("utf-8")
+    except OSError:
+        return  # then PATH decides
+    os.environ[MUTAGEN_BIN_ENV] = saved
+
+
 def main() -> None:
+    _use_saved_mutagen_path()
     host, remote = _parse_argv(sys.argv)
     agent_id = _extract_agent_id(host)
     if not agent_id:

@@ -4,10 +4,10 @@ The daemon, its data directory and HOME are the test's own; see ``fake_core.py``
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -19,7 +19,8 @@ from cinna.config import workspace_dir
 from cinna.mutagen_names import mutagen_binary
 from cinna.sync_session import sync_now
 
-from .fake_core import FakeCore
+from .conftest import needs_symlinks
+from .fake_core import HOME_ENV, FakeCore, short_tmp
 
 pytestmark = pytest.mark.skipif(
     shutil.which(mutagen_binary()) is None, reason="mutagen is not installed"
@@ -48,10 +49,10 @@ class World:
 
 @pytest.fixture
 def world(monkeypatch, sample_config, workspace_root):
-    base = Path(tempfile.mkdtemp(prefix="cl", dir="/tmp")).resolve()
+    base = short_tmp("cl")
     home = base / "h"
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv(HOME_ENV, str(home))
     monkeypatch.setenv("MUTAGEN_DATA_DIRECTORY", str(base / "d"))
     # The shim is a process of its own and finds these under HOME.
     monkeypatch.setattr(config_module, "GLOBAL_STATE_DIR", home / ".cinna")
@@ -154,9 +155,9 @@ def test_two_commands_at_once_make_one_session(world):
         "s.wake = lambda *a, **k: None\n"
         "s.measure_held = lambda *a, **k: []\n"
         "real = s._run_mutagen\n"
-        "s._run_mutagen = lambda a, c, **k: real([x.replace(':/app/workspace', ':{remote}') for x in a], c, **k)\n"
+        "s._run_mutagen = lambda a, c, **k: real([x.replace(':/app/workspace', ':' + {remote!r}) for x in a], c, **k)\n"
         "root = Path({root!r}); s.sync_now(load_config(root), root)\n"
-    ).format(remote=world.remote, root=str(world.root))
+    ).format(remote=str(world.remote), root=str(world.root))
     from cinna.config import save_config
 
     save_config(world.config, world.root)
@@ -211,6 +212,7 @@ def test_nested_auto_paths_two_levels_deep(world):
     assert {n for n in names if not current.ignored(n, False)} == {n for n, ok in names.items() if ok}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake container is NTFS")
 def test_odd_file_names_survive_the_ignore_flag(world, monkeypatch):
     names = ['a,b.bin', 'q"uote.bin', "br[a]c{k}.bin", "st*r.bin", " lead.bin", "!bang.bin"]
     sync_scope.save_held(world.root, [sync_scope.Held(n, 1, True) for n in names])
@@ -323,9 +325,12 @@ def test_sessions_never_starts_the_daemon(world):
 
     sock = sync_overview.data_directory() / "daemon" / "daemon.sock"
     sock.unlink(missing_ok=True)
-    stale = socket.socket(socket.AF_UNIX)
-    stale.bind(str(sock))
-    stale.close()
+    if os.name == "nt":  # a file that holds the name of the daemon's pipe
+        sock.write_text(r"\\.\pipe\mutagen-ipc-gone")
+    else:
+        stale = socket.socket(socket.AF_UNIX)
+        stale.bind(str(sock))
+        stale.close()
     assert sync_overview.list_sessions() == []
     time.sleep(1)
     assert len(world.core.headers) == tunnels  # nothing resumed
@@ -461,6 +466,7 @@ def test_exec_does_not_run_after_a_half_done_replacement(world, monkeypatch):
     assert not sync_state.is_wanted(world.config.agent_id)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake container has no POSIX modes")
 def test_exec_stops_when_the_container_cannot_write(world):
     put(world.local, "ro/a.py", "old")
     world.sync()
@@ -568,7 +574,10 @@ def test_a_paused_old_session_migrates_with_its_pending_edits(world, entry):
     assert not (world.local / "credentials").exists()
 
 
-@pytest.mark.parametrize("change", ["folder", "file", "case", "link", "recreated"])
+@pytest.mark.parametrize(
+    "change",
+    ["folder", "file", "case", pytest.param("link", marks=needs_symlinks), "recreated"],
+)
 def test_a_local_deletion_of_credentials_is_not_carried_over(world, change, tmp_path):
     put(world.remote, "credentials/c.json")
     put(world.remote, "credentials/d.json")
@@ -628,15 +637,15 @@ def test_a_081_session_on_a_recreated_folder_starts_over(world):
 
 @pytest.fixture
 def quick_check(world):
-    """The real shim, checking every second instead of every 30."""
-    wrapper = sync_session._ensure_ssh_shim_dir() / "ssh"
-    script = (
-        f"#!/bin/sh\nexec {sys.executable} -c 'import sys; from cinna import sync_ssh_shim as s; "
-        "s.DEV_CHECK_SECONDS = 1.0; s.main()' \"$@\"\n"
+    """The real shim, checking every second instead of every 30. Python imports
+    ``sitecustomize`` when it starts, also in the shim of the daemon started after this."""
+    folder = world.root / "quick"
+    folder.mkdir()
+    (folder / "sitecustomize.py").write_text(
+        "from cinna import sync_ssh_shim\nsync_ssh_shim.DEV_CHECK_SECONDS = 1.0\n"
     )
-    wrapper.write_text(script)
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(sync_session, "_ensure_ssh_shim_dir", lambda: wrapper.parent)
+        m.setenv("PYTHONPATH", str(folder))
         yield
 
 

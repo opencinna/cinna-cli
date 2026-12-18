@@ -17,12 +17,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows outside WSL, where Mutagen sync is not supported
-    fcntl = None
-
 from cinna import config as _config
+from cinna.platform_compat import lock_file, unlock_file
 
 LOCK_TIMEOUT = 660.0  # a holder may be in a 600 s flush
 _held: dict[str, int] = {}  # agent_id -> depth, so nested calls do not deadlock
@@ -44,7 +40,7 @@ def _open(agent_id: str, suffix: str):
 @contextlib.contextmanager
 def session_lock(agent_id: str, on_wait=lambda: None, timeout: float = LOCK_TIMEOUT):
     """Exclusive across processes, re-entrant within one. Raises TimeoutError."""
-    if fcntl is None or _held.get(agent_id):
+    if _held.get(agent_id):
         _held[agent_id] = _held.get(agent_id, 0) + 1
         try:
             yield
@@ -56,9 +52,9 @@ def session_lock(agent_id: str, on_wait=lambda: None, timeout: float = LOCK_TIME
         waiting = False
         while True:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(fh)
                 break
-            except OSError:
+            except BlockingIOError:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(agent_id) from None
                 if not waiting:
@@ -70,15 +66,15 @@ def session_lock(agent_id: str, on_wait=lambda: None, timeout: float = LOCK_TIME
             yield
         finally:
             _held[agent_id] = 0
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            unlock_file(fh)
 
 
 def mark_foreground(agent_id: str) -> None:
     """Announce an open ``cinna dev`` until ``clear_foreground`` or process end."""
-    if fcntl is None or agent_id in _dev_files:
+    if agent_id in _dev_files:
         return
     fh = _open(agent_id, ".dev")
-    fcntl.flock(fh, fcntl.LOCK_SH)
+    lock_file(fh, shared=True, wait=True)
     fh.truncate(0)
     fh.write(str(os.getpid()))
     fh.flush()
@@ -93,12 +89,12 @@ def clear_foreground(agent_id: str) -> None:
 
 def is_foreground(agent_id: str) -> bool:
     """Whether a ``cinna dev`` is open for this agent, in any process."""
-    if fcntl is None or not _path(agent_id, ".dev").is_file():
+    if not _path(agent_id, ".dev").is_file():
         return False
     for _ in range(5):
         try:
             with open(_path(agent_id, ".dev")) as fh:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(fh)
             return False
         except BlockingIOError:
             time.sleep(0.01)  # it may be another probe, which is gone in a moment
@@ -109,11 +105,9 @@ def is_foreground(agent_id: str) -> bool:
 
 def is_busy(agent_id: str) -> bool:
     """Whether a command is working on this agent's session right now."""
-    if fcntl is None:
-        return False
     try:
         with open(_path(agent_id, ".lock")) as fh:
-            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            lock_file(fh, shared=True)
         return False
     except FileNotFoundError:
         return False
@@ -143,7 +137,7 @@ def record_sync(agent_id: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"last_sync_at": now}))
+        tmp.write_text(json.dumps({"last_sync_at": now}), encoding="utf-8")
         tmp.replace(path)
     except OSError:
         pass
@@ -151,6 +145,6 @@ def record_sync(agent_id: str) -> None:
 
 def last_sync_at(agent_id: str) -> str | None:
     try:
-        return json.loads(_path(agent_id, ".json").read_text()).get("last_sync_at")
+        return json.loads(_path(agent_id, ".json").read_text(encoding="utf-8")).get("last_sync_at")
     except (OSError, ValueError, AttributeError):
         return None

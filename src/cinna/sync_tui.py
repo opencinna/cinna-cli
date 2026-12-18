@@ -35,6 +35,7 @@ from textual.widgets.option_list import Option
 
 from .config import CinnaConfig, workspace_dir
 from .mutagen_runtime import mutagen_binary
+from .platform_compat import DETACHED
 from .sync_session import _safe_int, base_status
 
 logger = logging.getLogger(__name__)
@@ -441,7 +442,7 @@ class SyncApp(App):
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                         env=self._env,
-                        start_new_session=True,
+                        **DETACHED,
                     )
                 except (FileNotFoundError, OSError) as exc:
                     self._render_sync_tab(None)
@@ -509,7 +510,7 @@ class SyncApp(App):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=self._env,
-                start_new_session=True,
+                **DETACHED,
             )
         except (FileNotFoundError, OSError) as exc:
             return f"(mutagen unavailable: {exc})"
@@ -855,7 +856,7 @@ class SyncApp(App):
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **DETACHED,
             )
         except (FileNotFoundError, OSError) as exc:
             self._log_to_activity(
@@ -881,7 +882,7 @@ class SyncApp(App):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=self._env,
-                start_new_session=True,
+                **DETACHED,
             )
         except (FileNotFoundError, OSError) as exc:
             self._log_to_activity(

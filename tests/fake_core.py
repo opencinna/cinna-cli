@@ -7,13 +7,25 @@ The "container" is a local folder. Nothing here uses Docker or the network.
 import asyncio
 import json
 import os
+import platform
 import shutil
 import tarfile
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 from cinna.mutagen_names import mutagen_binary
+
+
+# Where a child process looks for its home folder.
+HOME_ENV = "USERPROFILE" if os.name == "nt" else "HOME"
+
+
+def short_tmp(prefix: str) -> Path:
+    """Not ``tmp_path``: a Unix socket path must stay under ~100 characters."""
+    parent = None if os.name == "nt" else "/tmp"
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent)).resolve()
 
 
 def install_agent(home: Path) -> Path:
@@ -23,9 +35,9 @@ def install_agent(home: Path) -> Path:
         d / "mutagen-agents.tar.gz" for d in (binary.parent, binary.parent.parent / "libexec")
     ]
     bundle = next(b for b in bundles if b.is_file())
-    system, machine = os.uname().sysname.lower(), os.uname().machine
-    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64"}[machine]
-    agent = home / "mutagen-agent"
+    system, machine = platform.system().lower(), platform.machine().lower()
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "amd64"}[machine]
+    agent = home / ("mutagen-agent.exe" if os.name == "nt" else "mutagen-agent")
     with tarfile.open(bundle) as tar:
         agent.write_bytes(tar.extractfile(f"{system}_{arch}").read())
     agent.chmod(0o755)
@@ -104,7 +116,7 @@ class FakeCore:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             cwd=self.home,
-            env={**os.environ, "HOME": str(self.home), "MUTAGEN_DATA_DIRECTORY": str(self.home / "d")},
+            env={**os.environ, HOME_ENV: str(self.home), "MUTAGEN_DATA_DIRECTORY": str(self.home / "d")},
         )
         self._sockets.add(ws)
 

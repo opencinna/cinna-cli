@@ -13,7 +13,6 @@ import shlex
 import shutil
 import stat
 import subprocess
-import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -29,9 +28,9 @@ from cinna.config import (
     upsert_agent_registry,
     workspace_dir,
 )
-from cinna import console, mutagen_files, sync_scope, sync_state
+from cinna import console, mutagen_files, platform_compat, sync_scope, sync_state
 from cinna.mutagen_names import (  # session_name is re-exported
-    MUTAGEN_BIN_ENV,
+    MUTAGEN_PATH_FILE,
     has_saved_session,
     mutagen_binary,
     session_name,
@@ -60,41 +59,36 @@ MUTAGEN_SSH_DIR = GLOBAL_STATE_DIR / "mutagen-ssh"
 
 
 def _ensure_ssh_shim_dir() -> Path:
-    """Materialize a directory containing an `ssh` executable that dispatches
-    to `cinna-sync-ssh`.
+    """A directory whose `ssh` is the installed `cinna-sync-ssh`, and next to it the
+    path of `mutagen` for the shim.
 
     Mutagen's `MUTAGEN_SSH_PATH` is a directory search path — it looks for an
-    executable literally named `ssh` inside. Pointing it directly at the
+    executable literally named `ssh` (`ssh.exe`) inside. Pointing it directly at the
     shim binary does not work; Mutagen reports "unable to locate command".
 
-    The wrapper is regenerated on each call so the embedded interpreter /
-    shim path stays in sync with the current cinna install.
+    Refreshed on each call so both stay in step with the current cinna install.
     """
+    entry_point = platform_compat.ssh_entry_point()
+    if entry_point is None:
+        raise click.ClickException("cinna-sync-ssh was not found. Reinstall cinna-cli.")
     MUTAGEN_SSH_DIR.mkdir(parents=True, exist_ok=True)
-    wrapper = MUTAGEN_SSH_DIR / "ssh"
-
-    # The shim runs `mutagen sync pause`, but in the daemon's environment, which
-    # may have neither our PATH nor CINNA_MUTAGEN_BIN.
     mutagen = shutil.which(mutagen_binary())
-    export = f"export {MUTAGEN_BIN_ENV}={shlex.quote(mutagen)}\n" if mutagen else ""
-    shim_bin = shutil.which("cinna-sync-ssh")
-    if shim_bin:
-        script = f'#!/usr/bin/env bash\n{export}exec {shlex.quote(shim_bin)} "$@"\n'
-    else:
-        # Dev / broken-packaging fallback: invoke the module directly with
-        # whichever interpreter is running the current cinna command.
-        script = (
-            f'#!/usr/bin/env bash\n{export}'
-            f'exec {shlex.quote(sys.executable)} -m cinna.sync_ssh_shim "$@"\n'
-        )
-
-    if not wrapper.is_file() or wrapper.read_text() != script:
-        # Replaced in one step: the daemon may be starting it right now.
-        tmp = wrapper.with_name(f"ssh.{os.getpid()}.tmp")
-        tmp.write_text(script)
-        tmp.chmod(0o755)
-        tmp.replace(wrapper)
+    if mutagen:
+        _save_mutagen_path(os.path.abspath(mutagen))
+    platform_compat.install_ssh_launcher(MUTAGEN_SSH_DIR, entry_point)
     return MUTAGEN_SSH_DIR
+
+
+def _save_mutagen_path(mutagen: str) -> None:
+    path = MUTAGEN_SSH_DIR / MUTAGEN_PATH_FILE
+    try:
+        if platform_compat.when_free(lambda: path.read_text("utf-8")) == mutagen:
+            return
+    except FileNotFoundError:
+        pass
+    tmp = path.with_name(f"{MUTAGEN_PATH_FILE}.{os.getpid()}.tmp")
+    tmp.write_text(mutagen, "utf-8")
+    platform_compat.when_free(lambda: tmp.replace(path))
 
 
 def _mutagen_env(config: CinnaConfig) -> dict[str, str]:

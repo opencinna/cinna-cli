@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 
 MUTAGEN_BIN_ENV = "CINNA_MUTAGEN_BIN"
+# Next to the ``ssh`` launcher: the path of ``mutagen``, for a shim whose daemon has
+# neither the variable nor our PATH.
+MUTAGEN_PATH_FILE = "mutagen-path"
 
 
 def mutagen_binary() -> str:

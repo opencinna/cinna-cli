@@ -1,5 +1,8 @@
 """Tests for sync_session module."""
 
+import os
+import shutil
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from cinna.sync_scope import Scope
@@ -8,6 +11,8 @@ from cinna.sync_session import (
     session_name,
     _to_status,
 )
+
+SSH = "ssh.exe" if os.name == "nt" else "ssh"
 
 
 def test_session_name_is_stable(sample_config):
@@ -80,13 +85,10 @@ def test_ensure_ssh_shim_dir_creates_wrapper():
     from cinna.sync_session import _ensure_ssh_shim_dir
 
     d = _ensure_ssh_shim_dir()
-    ssh = d / "ssh"
+    ssh = d / SSH
     assert ssh.is_file()
-    mode = ssh.stat().st_mode & 0o777
-    assert mode & 0o111, f"ssh wrapper must be executable, got {oct(mode)}"
-    text = ssh.read_text()
-    assert text.startswith("#!/usr/bin/env bash"), text
-    assert "cinna.sync_ssh_shim" in text or "cinna-sync-ssh" in text
+    assert ssh.read_bytes() == Path(shutil.which("cinna-sync-ssh")).read_bytes()
+    assert os.access(ssh, os.X_OK)
 
 
 def test_ensure_ssh_shim_dir_is_idempotent():
@@ -95,7 +97,7 @@ def test_ensure_ssh_shim_dir_is_idempotent():
     d1 = _ensure_ssh_shim_dir()
     d2 = _ensure_ssh_shim_dir()
     assert d1 == d2
-    assert (d1 / "ssh").is_file()
+    assert (d1 / SSH).is_file()
 
 
 def test_mutagen_env_points_at_shim_dir_not_file(sample_config):
@@ -107,7 +109,7 @@ def test_mutagen_env_points_at_shim_dir_not_file(sample_config):
     env = _mutagen_env(sample_config)
     path = env["MUTAGEN_SSH_PATH"]
     assert Path(path).is_dir(), f"expected a directory, got {path}"
-    assert (Path(path) / "ssh").is_file()
+    assert (Path(path) / SSH).is_file()
 
 
 def test_looks_like_stale_daemon_error():

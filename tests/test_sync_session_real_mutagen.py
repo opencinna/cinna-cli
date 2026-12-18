@@ -7,7 +7,6 @@ its own; the developer's daemon is never contacted.
 
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,8 @@ from cinna.config import workspace_dir
 from cinna.mutagen_runtime import mutagen_binary
 from cinna.sync_session import session_name
 
+from .fake_core import HOME_ENV, short_tmp
+
 pytestmark = pytest.mark.skipif(
     shutil.which(mutagen_binary()) is None, reason="mutagen is not installed"
 )
@@ -25,9 +26,9 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def remote(monkeypatch, sample_config):
     # Not tmp_path: the daemon's Unix socket path must stay under ~100 characters.
-    base = Path(tempfile.mkdtemp(prefix="cm", dir="/tmp"))
+    base = short_tmp("cm")
     (base / "h").mkdir()
-    monkeypatch.setenv("HOME", str(base / "h"))
+    monkeypatch.setenv(HOME_ENV, str(base / "h"))
     monkeypatch.setenv("MUTAGEN_DATA_DIRECTORY", str(base / "d"))
     remote = base / "remote"
     real_run = sync_session._run_mutagen
