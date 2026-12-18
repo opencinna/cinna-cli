@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
-from cinna import console
+from cinna import console, platform_compat
 from cinna.sync_scope import MAX_FILE_SIZE
 
 logger = logging.getLogger("cinna.sync")
@@ -100,11 +100,13 @@ def _extract_tar(
     extracted = []
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as tar:
         for member in tar.getmembers():
-            member_path = Path(member.name)
-            if member_path.is_absolute() or ".." in member_path.parts:
+            if platform_compat.leaves_folder(member.name):
                 console.warn(f"Skipping unsafe path: {member.name}")
                 continue
             if skip is not None and skip(member.name, member.isdir()):
+                continue
+            if not platform_compat.storable(member.name):
+                console.warn(f"Skipping a name that Windows cannot store: {member.name!r}")
                 continue
             if member.issym() or member.islnk():
                 console.warn(f"Skipping symlink: {member.name}")
@@ -143,11 +145,13 @@ def _extract_zip(
     extracted = []
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
         for info in zf.infolist():
-            member_path = Path(info.filename)
-            if member_path.is_absolute() or ".." in member_path.parts:
+            if platform_compat.leaves_folder(info.filename):
                 console.warn(f"Skipping unsafe path: {info.filename}")
                 continue
             if skip is not None and skip(info.filename, info.is_dir()):
+                continue
+            if not platform_compat.storable(info.filename):
+                console.warn(f"Skipping a name that Windows cannot store: {info.filename!r}")
                 continue
             if info.file_size > MAX_FILE_SIZE:
                 console.warn(f"Skipping large file: {info.filename}")

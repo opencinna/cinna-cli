@@ -47,6 +47,7 @@ def test_sessions_json(sessions, workspace_root):
         "agent_name": "test-agent", "platform_url": "https://p", "workspace_path": str(workspace_root),
         "account_root": str(workspace_root), "state": "connected", "mode": "background",
         "last_sync_at": sync_state.last_sync_at("agent-123"), "conflict_count": 3,
+        "problems": [], "only_in_container": [],
     }
     other = out["sessions"][1]
     assert (other["kind"], other["state"], other["agent_id"], other["mode"]) == ("other", "paused", None, None)

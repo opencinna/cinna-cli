@@ -486,6 +486,7 @@ def _ensure_locked(config: CinnaConfig, workspace_root: Path) -> None:
             )
         _check_sizes(config, workspace_root)
         _create_session(config, workspace_root)
+        check_unstorable(config, workspace_root)
         finish_credentials_cleanup(config, workspace_root)
         return
 
@@ -493,6 +494,7 @@ def _ensure_locked(config: CinnaConfig, workspace_root: Path) -> None:
     if any(s.get("paused") for s in sessions):
         _check_sizes(config, root)
         _resume(config)
+        check_unstorable(config, root)
     duplicates = len(sessions) > 1 and all(
         _same_dir(_local_dir(s), _local_dir(sessions[0])) for s in sessions
     )
@@ -559,11 +561,45 @@ def sync_before_run(config: CinnaConfig, workspace_root: Path) -> None:
         unread = problem_paths(st.raw, "alpha", "Scan")
         if unread:
             console.warn(f"Not synced (unreadable or unsupported): {', '.join(unread[:10])}")
+        unwritten = problem_paths(st.raw, "alpha", "Transition")
+        if unwritten:
+            console.warn(
+                f"The container's version could not be written here: {', '.join(unwritten[:10])}. "
+                "A program may have the file open; 'cinna sync status' says more."
+            )
         if st.conflict_count:
             console.warn(
                 f"{st.conflict_count} sync conflict(s): those files run in the "
                 "container's version. See 'cinna sync conflicts'."
             )
+
+
+def problems(session: dict) -> list[dict]:
+    """What Mutagen could not read or write, on both sides: ``side`` ("local" |
+    "container"), ``kind`` ("read" | "write"), ``path`` and ``error``.
+
+    Mutagen lists the first few and counts the rest: those are one row with a null
+    path and a ``count``.
+    """
+    rows = []
+    for end, side in (("alpha", "local"), ("beta", "container")):
+        state = session.get(end) or {}
+        for name, kind in (("scan", "read"), ("transition", "write")):
+            base = {"side": side, "kind": kind}
+            for p in state.get(f"{name}Problems") or []:
+                rows.append({**base, "path": p.get("path") or "", "error": p.get("error") or ""})
+            more = _safe_int(state.get(f"excluded{name.capitalize()}Problems"))
+            if more:
+                rows.append({**base, "path": None, "error": "", "count": more})
+    return rows
+
+
+def describe_problem(problem: dict) -> str:
+    where = "on this computer" if problem["side"] == "local" else "in the container"
+    what = f"could not be {'read' if problem['kind'] == 'read' else 'written'} {where}"
+    if problem["path"] is None:
+        return f"{problem['count']} more {what}"
+    return f"{problem['path'] or 'workspace/'} {what}: {problem['error']}"
 
 
 def problem_paths(session: dict, side: str, kind: str) -> list[str]:
@@ -668,6 +704,74 @@ def report_held(scope: Scope) -> None:
             )
 
 
+# Runs in the container: the paths this computer cannot hold, without the folders that
+# do not sync anyway.
+_UNSTORABLE_SCRIPT = """\
+import json, os, sys
+root, names, links, leaves, paths = "/app/workspace", *json.loads(sys.argv[1])
+found, more = [], 0
+for base, dirs, files in os.walk(root):
+    rel = os.path.relpath(base, root)
+    keep = []
+    for name in sorted(dirs + files):
+        path = name if rel == "." else rel + "/" + name
+        if name in leaves or path in paths:
+            continue
+        reason = "symlink" if links and os.path.islink(os.path.join(base, name)) else ""
+        if names and name.endswith((".", " ")):
+            reason = "name"
+        if reason:
+            if len(found) < 100:
+                found.append([path, reason])
+            else:
+                more += 1
+        elif name in dirs:
+            keep.append(name)
+    dirs[:] = keep
+print("cinna-unstorable:" + json.dumps([found, more]))
+"""
+
+
+def check_unstorable(config: CinnaConfig, workspace_root: Path) -> None:
+    """Find and report what the container has that this computer cannot hold.
+
+    Mutagen does not list what it ignores, so this asks the container. One request,
+    when a session is created or resumed and on ``sync push`` / ``pull``; the result
+    is kept for ``sync status`` and ``doctor``. Never on macOS and Linux.
+    """
+    names = bool(platform_compat.CHANGED_NAMES)
+    links = not platform_compat.symlinks_allowed()
+    if not (names or links):
+        return
+    from cinna.sync_files import _exec_output
+
+    scope = sync_scope.load(workspace_root)
+    never = sync_scope.never_excludes()
+    leaves = [p.rstrip("/") for p in never if not p.startswith("/")]
+    classes = scope.classes()
+    paths = [p.strip("/") for p in never if p.startswith("/")] + [
+        p
+        for p, rule in classes.items()
+        if rule == "on_request"
+        and not any(q.startswith(p + "/") and r == "auto" for q, r in classes.items())
+    ]
+    command = ["python3", "-c", _UNSTORABLE_SCRIPT, json.dumps([names, links, leaves, paths])]
+    try:
+        _, marker, answer = _exec_output(config, command).partition("cinna-unstorable:")
+        if not marker:
+            raise ValueError("no answer")
+        rows, more = json.loads(answer.splitlines()[0])
+        found = [sync_scope.Unstorable(path, reason) for path, reason in rows]
+    except Exception as exc:  # noqa: BLE001 — a report must never block a sync
+        logger.warning("could not look for paths this computer cannot hold: %s", exc)
+        return
+    before = sync_scope.load_unstorable(workspace_root)
+    sync_scope.save_unstorable(workspace_root, found, more)
+    if (found, more) != before:
+        for text in sync_scope.describe_unstorable(workspace_root):
+            console.warn(text)
+
+
 SCOPE_LABEL = "cinna-scope"
 
 
@@ -711,6 +815,8 @@ def _create_session(config: CinnaConfig, workspace_root: Path) -> None:
         "--sync-mode=two-way-safe",
         "--ignore-vcs",
         f"--max-staging-file-size={MAX_FILE_SIZE}",
+        # One that cannot be created makes Mutagen try again without end.
+        *([] if platform_compat.symlinks_allowed() else ["--symlink-mode=ignore"]),
         *(_ignore_flag(pattern) for pattern in scope.patterns),
         str(local_path),
         remote_url,

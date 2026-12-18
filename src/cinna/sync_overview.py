@@ -10,7 +10,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from cinna import sync_scope, sync_state
+from cinna import sync_scope, sync_session, sync_state
 from cinna.config import CinnaConfig, list_agent_registry, load_config, workspace_dir
 from cinna.errors import EXIT_ERROR, CinnaExit
 from cinna.mutagen_names import data_directory, mutagen_binary, session_name
@@ -94,6 +94,8 @@ def describe(session: dict, registry: dict[str, dict]) -> dict:
         "mode": None,
         "last_sync_at": None,
         "conflict_count": conflict_count(session),
+        "problems": sync_session.problems(session),
+        "only_in_container": [],
     }
     if agent_id is None:
         return row
@@ -106,6 +108,7 @@ def describe(session: dict, registry: dict[str, dict]) -> dict:
         account_root=_account_root(root),
         mode="foreground" if sync_state.is_foreground(agent_id) else "background",
         last_sync_at=sync_state.last_sync_at(agent_id),
+        only_in_container=[vars(u) for u in sync_scope.load_unstorable(root)[0]],
     )
     try:
         config = load_config(root)

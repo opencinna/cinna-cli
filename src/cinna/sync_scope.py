@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
+from cinna import platform_compat
 from cinna.config import config_dir, workspace_dir
 
 logger = logging.getLogger("cinna.sync_scope")
@@ -321,17 +322,19 @@ class Scope:
 
         for top in sorted({p.split("/")[0] for p in rules}):
             emit(top, "auto")
-        return [*out, *_VCS, *NEVER_SYNC]
+        return [*out, *platform_compat.CHANGED_NAMES, *_VCS, *NEVER_SYNC]
 
     @property
     def digest(self) -> str:
-        text = "\n".join([*self.patterns, str(MAX_FILE_SIZE)])
+        symlinks = [] if platform_compat.symlinks_allowed() else ["no symlinks"]
+        text = "\n".join([*self.patterns, str(MAX_FILE_SIZE), *symlinks])
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def excludes(self) -> list[str]:
         """The patterns for ``exclude=``, or the "never" part when they do not fit
         in a URL (the extract filter then does the rest)."""
-        patterns = self.patterns
+        # The server can store every name; only this computer cannot.
+        patterns = [p for p in self.patterns if p not in platform_compat.CHANGED_NAMES]
         if len(patterns) > _MAX_EXCLUDES or sum(len(p.encode()) * 3 for p in patterns) > _MAX_EXCLUDE_BYTES:
             return never_excludes()
         return patterns
@@ -408,6 +411,57 @@ def add_synced_copies(workspace_root: Path, files) -> None:
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"files": {**known, **new}}), encoding="utf-8")
     tmp.replace(path)
+
+
+# ── what this computer cannot hold ─────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Unstorable:
+    """A path in the container that does not sync because of this computer."""
+
+    path: str
+    reason: str  # "name" (Windows would change it) | "symlink"
+
+
+def _unstorable_file(workspace_root: Path) -> Path:
+    return config_dir(workspace_root) / "sync" / "unstorable.json"
+
+
+def load_unstorable(workspace_root: Path) -> tuple[list[Unstorable], int]:
+    """What the last look at the container found, and how many more there were."""
+    try:
+        data = json.loads(_unstorable_file(workspace_root).read_text(encoding="utf-8"))
+        found = [Unstorable(str(i["path"]), str(i["reason"])) for i in data["paths"]]
+        return found, int(data["more"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], 0
+
+
+def save_unstorable(workspace_root: Path, found: list[Unstorable], more: int) -> None:
+    path = _unstorable_file(workspace_root)
+    if not found:
+        path.unlink(missing_ok=True)
+        return
+    _write_state(path, {"paths": [vars(u) for u in found], "more": more})
+
+
+def describe_unstorable(workspace_root: Path) -> list[str]:
+    """One sentence per reason, for ``sync status``, ``doctor`` and the commands."""
+    found, more = load_unstorable(workspace_root)
+    texts = []
+    for reason, why in (
+        ("name", "Windows cannot store a name that ends in a dot or space"),
+        ("symlink", "Windows creates symlinks only in developer mode"),
+    ):
+        paths = [u.path for u in found if u.reason == reason]
+        if paths:
+            listed = ", ".join(repr(p) for p in paths[:10])
+            rest = f" and {len(paths) - 10} more" if len(paths) > 10 else ""
+            texts.append(f"Only in the container, {why}: {listed}{rest}")
+    if texts and more:
+        texts.append(f"{more} more such path(s) in the container are not listed")
+    return texts
 
 
 # ── size guard ─────────────────────────────────────────────────────────────

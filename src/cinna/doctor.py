@@ -56,7 +56,7 @@ import click
 
 from cinna import console
 from cinna import leftover_credentials
-from cinna import sync_session
+from cinna import sync_scope, sync_session
 from cinna.platform_compat import upgrade_hint
 from cinna.config import (
     CONFIG_DIR,
@@ -610,6 +610,37 @@ def _collect_cinna_sessions(
     return infos
 
 
+def _collect_sync_problems(entries: list[dict], cfg: CinnaConfig) -> list[tuple[str, str]]:
+    """``(agent, sentence)`` for every path that does not sync. Doctor cannot fix
+    these: a program has the file open, or this computer cannot store the name."""
+    try:
+        sessions = sync_session.list_all_sessions(cfg)
+    except Exception as exc:  # daemon down / mutagen missing — nothing to show
+        logger.warning("Could not list Mutagen sessions: %s", exc)
+        sessions = []
+    rows = []
+    for entry in entries:
+        name = sync_session.session_name(entry["agent_id"])
+        sentences = [
+            sync_session.describe_problem(problem)
+            for session in sessions
+            if session.get("name") == name
+            for problem in sync_session.problems(session)
+        ]
+        root = Path(entry.get("workspace_path") or "")
+        sentences += sync_scope.describe_unstorable(root)
+        rows += [(_label_for(entry), sentence) for sentence in sentences]
+    return rows
+
+
+def _print_sync_problems(rows: list[tuple[str, str]]) -> None:
+    from rich.markup import escape
+
+    console.console.print("[bold]Paths that do not sync[/bold] (no automatic fix)")
+    for label, text in rows:
+        console.console.print(f"  • [bold]{escape(label)}[/bold]: {escape(text)}")
+
+
 def _print_sessions_table(infos: list[SessionInfo], title: str) -> None:
     from rich.table import Table
 
@@ -734,6 +765,7 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     cfg = _daemon_config(entries)
     live = _collect_cinna_sessions(entries, cfg)
     leftovers = leftover_credentials.find(entries)
+    not_syncing = _collect_sync_problems(entries, cfg)
 
     stalled = [f for f in findings if f.category in _STALLED_CATEGORIES]
     unscoped = [f for f in findings if f.category == "unscoped_session"]
@@ -744,7 +776,7 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     problem_sessions = {i for f in findings if f.session for i in f.session.split(", ")}
     active = [s for s in live if s.identifier not in problem_sessions]
 
-    if not findings and not active and not leftovers.removable and not leftovers.kept:
+    if not (findings or active or leftovers.removable or leftovers.kept or not_syncing):
         console.status("Everything looks healthy — no stale sync state found.")
         return
 
@@ -783,6 +815,9 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     if leftovers.removable or leftovers.kept:
         _gap()
         _print_leftover_credentials(leftovers)
+    if not_syncing:
+        _gap()
+        _print_sync_problems(not_syncing)
     console.console.print()
 
     if dry_run:

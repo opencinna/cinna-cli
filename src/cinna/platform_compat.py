@@ -11,7 +11,7 @@ import shutil
 import stat
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 WINDOWS = os.name == "nt"
 
@@ -19,6 +19,7 @@ if WINDOWS:
     import ctypes
     import msvcrt
     import subprocess
+    import winreg
     from ctypes import wintypes
 else:
     import fcntl
@@ -120,6 +121,51 @@ def remove_tree(folder: Path, ignore_errors: bool = False) -> None:
             raise error
 
     shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": retry})
+
+
+# ── names ────────────────────────────────────────────────────────────────────
+
+# Ignore patterns for names that Windows changes: it drops a dot or space at the end,
+# and Mutagen would carry that to the container as a rename.
+CHANGED_NAMES = ("*.", "* ") if WINDOWS else ()
+
+
+def symlinks_allowed() -> bool:
+    """Whether Mutagen's daemon may create symlinks here.
+
+    On Windows that takes developer mode. An administrator's process may too, but the
+    answer must be the same for every process: the daemon may not be the
+    administrator's, and a changed answer replaces the sync session.
+    """
+    if not WINDOWS:
+        return True
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+            access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            return winreg.QueryValueEx(key, "AllowDevelopmentWithoutDevLicense")[0] == 1
+    except OSError:
+        return False
+
+
+def leaves_folder(name: str) -> bool:
+    """Whether an archive entry's name could lead out of the folder it is extracted
+    into. Windows also has drives (``D:x`` is not "absolute") and backslashes."""
+    flavours = (PurePosixPath, PureWindowsPath) if WINDOWS else (PurePosixPath,)
+    return any(p.anchor or ".." in p.parts for p in (flavour(name) for flavour in flavours))
+
+
+def storable(name: str) -> bool:
+    """Whether a relative path (with ``/``) can be a file here under exactly that name."""
+    if not WINDOWS:
+        return True
+    return not any(
+        part.endswith((".", " ")) or any(c in '<>:"|?*\\' or ord(c) < 32 for c in part)
+        for part in name.split("/")
+        if part not in ("", ".")
+    )
 
 
 # ── streams ──────────────────────────────────────────────────────────────────

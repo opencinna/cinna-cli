@@ -13,7 +13,7 @@ import httpx
 
 from cinna import __version__
 from cinna import console
-from cinna import sync_session
+from cinna import sync_scope, sync_session
 from cinna.sync_scope import human_size
 from cinna.client import PlatformClient
 from cinna.config import (
@@ -3611,6 +3611,18 @@ def sync_status(agent_ref: str | None):
             "Run 'cinna sync conflicts' to list them, then "
             "'cinna sync resolve --prefer local' (or remote)."
         )
+    _print_sync_problems(sync_session.problems(st.raw), root)
+
+
+def _print_sync_problems(problems: list[dict], root: Path) -> None:
+    from rich.markup import escape
+
+    lines = [sync_session.describe_problem(p) for p in problems]
+    lines += sync_scope.describe_unstorable(root)
+    if lines:
+        console.console.print("\n[yellow]⚠ Not everything syncs:[/yellow]")
+    for line in lines:
+        console.console.print(f"  {escape(line)}")
 
 
 @sync.command("conflicts")
@@ -3859,6 +3871,7 @@ def sync_push(agent_ref: str | None, force: bool):
     # --force resolution direction, not the flush itself.
     with console.spinner("Flushing sync…"):
         st = sync_session.flush(config, workspace_root=root)
+    sync_session.check_unstorable(config, root)
     _report_flush(st, winner="local")
 
 
@@ -3903,6 +3916,7 @@ def sync_pull(agent_ref: str | None, force: bool):
     # --force resolution direction, not the flush itself.
     with console.spinner("Flushing sync…"):
         st = sync_session.flush(config, workspace_root=root)
+    sync_session.check_unstorable(config, root)
     _report_flush(st, winner="remote")
 
 
@@ -3919,6 +3933,16 @@ def _report_flush(st, winner: str) -> None:
     ]
     if unsynced:
         console.warn(f"Not synced to the container: {', '.join(unsynced[:10])}")
+    not_here = [
+        *sync_session.problem_paths(st.raw, "beta", "Scan"),
+        *sync_session.problem_paths(st.raw, "alpha", "Transition"),
+    ]
+    if not_here:
+        console.warn(
+            f"Not synced to this computer: {', '.join(not_here[:10])}. "
+            "'cinna sync status' says why."
+        )
+        unsynced += not_here
     if not st.conflict_count:
         if unsynced:
             return

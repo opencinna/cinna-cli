@@ -56,6 +56,7 @@ def no_real_mutagen_daemon(monkeypatch):
 
 REAL_WAKE = sync_session_module.wake
 REAL_MEASURE_HELD = sync_session_module.measure_held
+REAL_CHECK_UNSTORABLE = sync_session_module.check_unstorable
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +65,7 @@ def no_platform_calls_from_sync(monkeypatch):
     about those two put ``REAL_WAKE`` / ``REAL_MEASURE_HELD`` back."""
     monkeypatch.setattr(sync_session_module, "wake", lambda *_a, **_k: None)
     monkeypatch.setattr(sync_session_module, "measure_held", lambda *_a, **_k: [])
+    monkeypatch.setattr(sync_session_module, "check_unstorable", lambda *_a, **_k: None)
 
 
 @pytest.fixture(autouse=True)

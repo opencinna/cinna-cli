@@ -125,8 +125,11 @@ def _extract(archive, target: Path) -> dict[str, int]:
             name = PurePosixPath(info.filename)
             if info.is_dir():
                 continue
-            if name.is_absolute() or ".." in name.parts:
+            if platform_compat.leaves_folder(info.filename):
                 raise click.ClickException(f"Unsafe path in the archive: {info.filename}")
+            if not platform_compat.storable(info.filename):
+                console.warn(f"Not fetched, Windows cannot store the name: {info.filename!r}")
+                continue
             out = target / name
             out.parent.mkdir(parents=True, exist_ok=True)
             if not out.parent.resolve().is_relative_to(target.resolve()):

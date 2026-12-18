@@ -36,7 +36,7 @@ from pathlib import Path
 import click
 from rich.markup import escape
 
-from cinna import console
+from cinna import console, platform_compat
 from cinna.errors import EXIT_ERROR, CinnaExit, PlatformError
 from cinna.kit_contract import is_excluded
 
@@ -764,8 +764,9 @@ def extract_archive(archive: Path, destination: Path) -> list[str]:
             target = (root / name).resolve()
             if (
                 is_link
-                or name.startswith(("/", "\\"))
-                or ".." in Path(name).parts
+                or name.startswith("\\")
+                or platform_compat.leaves_folder(name)
+                or not platform_compat.storable(name)
                 or not target.is_relative_to(root)
             ):
                 raise click.ClickException(f"Refusing an unsafe path in the download: {name}")

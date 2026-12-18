@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from cinna import config as config_module
-from cinna import sync_scope, sync_session, sync_state
+from cinna import platform_compat, sync_scope, sync_session, sync_state
 from cinna.config import workspace_dir
 from cinna.mutagen_names import mutagen_binary
 from cinna.sync_session import sync_now
@@ -154,6 +154,7 @@ def test_two_commands_at_once_make_one_session(world):
         "from cinna.config import load_config\n"
         "s.wake = lambda *a, **k: None\n"
         "s.measure_held = lambda *a, **k: []\n"
+        "s.check_unstorable = lambda *a, **k: None\n"
         "real = s._run_mutagen\n"
         "s._run_mutagen = lambda a, c, **k: real([x.replace(':/app/workspace', ':' + {remote!r}) for x in a], c, **k)\n"
         "root = Path({root!r}); s.sync_now(load_config(root), root)\n"
@@ -882,3 +883,104 @@ def test_doctor_does_not_replace_a_session_next_to_an_unsafe_one(world):
     [f] = [f for f in doctor.diagnose() if f.session]
     f.apply()
     assert (world.remote / "credentials/c.json").exists()
+
+
+# ─── what this computer cannot hold ────────────────────────────────────────
+
+
+def exact(path) -> str:
+    r"""``path`` with ``\\?\`` in front, so that Windows keeps a dot or space at the end."""
+    return ("\\\\?\\" if platform_compat.WINDOWS else "") + str(path)
+
+
+def names(base: Path) -> set[str]:
+    return {e.name for e in os.scandir(exact(base))} - {".cinna"}
+
+
+def test_names_windows_would_change_stay_in_the_container(world, monkeypatch):
+    monkeypatch.setattr(platform_compat, "CHANGED_NAMES", ("*.", "* "))
+    sep = os.sep
+
+    def make(*found):
+        for name in found:
+            with open(exact(world.remote) + sep + name, "w") as fh:
+                fh.write("r")
+
+    make("early.", "ok.txt")
+    world.sync()
+    (world.remote / "sub").mkdir()
+    os.mkdir(exact(world.remote) + sep + "folder.")
+    later = ["late.", "space ", "dots..", f"folder.{sep}in.txt", f"sub{sep}deep."]
+    make(*later, f"sub{sep}n.txt")
+    world.sync()
+    world.sync()
+    remote = {"early.", "ok.txt", "late.", "space ", "dots..", "folder.", "sub"}
+    assert names(world.remote) == remote
+    assert names(world.remote / "sub") == {"deep.", "n.txt"}
+    assert names(world.local) == {"ok.txt", "sub"}
+    # Deleting the folder here must not take the file in it along.
+    shutil.rmtree(world.local / "sub")
+    world.sync()
+    assert names(world.remote) == remote and "deep." in names(world.remote / "sub")
+    if platform_compat.WINDOWS:  # rmtree cannot remove these names
+        subprocess.run(["cmd", "/c", "rd", "/s", "/q", exact(world.remote)], check=True)
+
+
+@needs_symlinks
+def test_symlinks_stay_in_the_container_when_they_cannot_be_created(world, monkeypatch):
+    monkeypatch.setattr(platform_compat, "symlinks_allowed", lambda: False)
+    put(world.remote, "v1/a.txt", "a")
+    put(world.remote, "b.txt", "b")
+    (world.remote / "early").symlink_to("v1")
+    world.sync()
+    (world.remote / "late").symlink_to("b.txt")
+    world.sync()
+    assert names(world.local) == {"v1", "b.txt"}
+    cycles = world.sessions()[0]["successfulCycles"]
+    time.sleep(3)
+    assert world.sessions()[0]["successfulCycles"] - cycles <= 2
+    # A file that becomes a link there, and a local file where the container has a link.
+    (world.remote / "b.txt").unlink()
+    (world.remote / "b.txt").symlink_to("v1/a.txt")
+    put(world.local, "early", "local")
+    world.sync()
+    put(world.local, "v1/a.txt", "edited")
+    world.sync()
+    for link, target in (("early", "v1"), ("late", "b.txt"), ("b.txt", "v1/a.txt")):
+        assert os.readlink(world.remote / link) == target
+    assert (world.remote / "v1/a.txt").read_text() == "edited"
+
+
+def test_a_changed_symlink_right_replaces_the_session(world, monkeypatch):
+    world.sync()
+    before = world.sessions()[0]["identifier"]
+    allowed = platform_compat.symlinks_allowed()
+    monkeypatch.setattr(platform_compat, "symlinks_allowed", lambda: not allowed)
+    world.sync()
+    after = world.sessions()
+    assert len(after) == 1 and after[0]["identifier"] != before
+    world.sync()
+    assert world.sessions()[0]["identifier"] == after[0]["identifier"]
+
+
+@pytest.mark.skipif(not platform_compat.WINDOWS, reason="only Windows locks an open file")
+def test_a_file_held_open_here_is_reported(world):
+    import ctypes
+
+    from cinna.sync_session import describe_problem, problems
+
+    put(world.local, "doc.txt", "old")
+    world.sync()
+    create = ctypes.windll.kernel32.CreateFileW
+    create.restype = ctypes.c_void_p
+    handle = create(str(world.local / "doc.txt"), 0x80000000, 0, None, 3, 0, None)
+    try:
+        put(world.remote, "doc.txt", "new")
+        world.sync()
+        found = problems(world.sessions()[0])
+    finally:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    assert [(p["side"], p["path"]) for p in found] == [("local", "doc.txt")], found
+    assert "doc.txt could not be " in describe_problem(found[0])
+    world.sync()
+    assert (world.local / "doc.txt").read_text() == "new" and not problems(world.sessions()[0])

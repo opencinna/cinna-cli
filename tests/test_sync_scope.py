@@ -12,7 +12,7 @@ import httpx
 import pytest
 import respx
 
-from cinna import bootstrap, sync_scope, sync_session
+from cinna import bootstrap, platform_compat, sync_scope, sync_session
 from cinna.client import PlatformClient
 from cinna.config import workspace_dir
 from cinna.sync_scope import MB, NEVER_SYNC, Held, Matcher, Scope, choose_held, parse_section
@@ -20,6 +20,13 @@ from cinna.sync_scope import MB, NEVER_SYNC, Held, Matcher, Scope, choose_held, 
 from .conftest import REAL_MEASURE_HELD, REAL_WAKE
 
 API = "https://platform.example.com/api/v1/cli/agents/agent-123"
+
+
+@pytest.fixture(autouse=True)
+def everything_can_be_stored(monkeypatch):
+    """What Windows adds to the scope is in ``test_not_syncing.py``."""
+    monkeypatch.setattr(platform_compat, "CHANGED_NAMES", ())
+    monkeypatch.setattr(platform_compat, "symlinks_allowed", lambda: True)
 
 
 def test_defaults_and_never_last():
