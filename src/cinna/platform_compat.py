@@ -87,6 +87,29 @@ else:
         fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+if WINDOWS:
+    _kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, _D, _D, wintypes.LPVOID, _D, _D]
+    _kernel32.CreateFileW.argtypes += [wintypes.HANDLE]
+    _kernel32.CreateFileW.restype = wintypes.HANDLE
+
+    def append_opener(path: str, flags: int) -> int:
+        """``opener`` for ``open(path, "a")`` on a file that several processes write.
+
+        As on POSIX, each write lands at the end and others may rename the file.
+        Python's own append seeks first and then writes, over what came in between.
+        """
+        # FILE_APPEND_DATA, READ_ATTRIBUTES, SYNCHRONIZE, and READ_DATA for lock_file
+        access = 0x4 | 0x80 | 0x100000 | 0x1
+        share, open_always, normal = 0x7, 4, 0x80  # share: read, write, delete
+        handle = _kernel32.CreateFileW(path, access, share, None, open_always, normal, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return msvcrt.open_osfhandle(handle, flags)
+
+else:
+    append_opener = None
+
+
 def when_free(action, timeout: float = 5.0):
     """Run ``action`` (open, replace or delete a file), again while Windows refuses it.
 

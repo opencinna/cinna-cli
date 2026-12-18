@@ -62,7 +62,9 @@ class CinnaGroup(click.Group):
             raise CinnaExit.from_click(exc) from exc
         except httpx.TransportError as exc:
             try:
-                target = str(exc.request.url)
+                # Not the whole address: a setup URL has the setup token in its path.
+                url = exc.request.url
+                target = f"{url.scheme}://{url.netloc.decode('ascii')}"
             except RuntimeError:  # httpx: request not attached to this error
                 target = "the platform"
             raise NetworkError(target, exc) from exc

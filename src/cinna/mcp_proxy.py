@@ -381,19 +381,11 @@ def _setup_mcp_logging(workspace_root: Path) -> None:
     group), so the normal setup_logging() path is never hit.  We configure
     logging to the same cinna.log used by the rest of the CLI.
     """
-    from cinna.logging import LOG_FILE
-    import logging.handlers
+    from cinna.logging import LOG_FILE, LogFileHandler
 
-    log_path = workspace_root / LOG_FILE
-    handler = logging.handlers.RotatingFileHandler(
-        log_path, maxBytes=5 * 1024 * 1024, backupCount=3,
-    )
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
-    )
     root = logging.getLogger("cinna")
     root.setLevel(logging.DEBUG)
-    root.addHandler(handler)
+    root.addHandler(LogFileHandler(workspace_root / LOG_FILE))
 
 
 def _resolve_proxy_context() -> tuple[str | None, Path | None]:

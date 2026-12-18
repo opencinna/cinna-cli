@@ -40,6 +40,7 @@ from cinna.bootstrap import (
     persist_config,
     prepare_git_layout,
     provision_workspace,
+    refusal_detail,
     remove_workspace_artifacts,
     resolve_clone_slug,
     workspace_agent_id_at,
@@ -241,7 +242,7 @@ def _exchange_account_setup_token(
     """
     setup_url = f"{platform_url.rstrip('/')}/cli-setup/account/{token}"
     machine_info = f"{platform.system()}/{platform.machine()}"
-    logger.info("Exchanging account setup token at %s", setup_url)
+    logger.info("Exchanging account setup token at %s", platform_url)
 
     try:
         response = httpx.post(
@@ -251,12 +252,9 @@ def _exchange_account_setup_token(
         )
     except httpx.HTTPError as exc:
         raise NetworkError(platform_url, exc) from exc
-    logger.debug("Setup response: %s %s", response.status_code, response.text[:500])
+    logger.debug("Setup response: %s", response.status_code)  # the body has the CLI token
     if response.status_code != 200:
-        try:
-            detail = response.json().get("detail", response.text)
-        except Exception:
-            detail = response.text
+        detail = refusal_detail(response, token)
         if response.status_code >= 500:
             raise PlatformError(response.status_code, detail)
         raise SetupTokenError(detail, response.status_code)

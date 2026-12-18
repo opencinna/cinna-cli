@@ -87,6 +87,19 @@ def normalize_agent_dir_name(name: str) -> str:
     return slug or "agent"
 
 
+def refusal_detail(response: httpx.Response, token: str) -> str:
+    """Why the server refused a setup token, for the user; also logged.
+
+    Without the token: it is part of the address, which an error page can repeat.
+    """
+    logger.debug("Setup refused: %s", response.text.replace(token, "…")[:500])
+    try:
+        detail = response.json().get("detail", response.text)
+    except Exception:
+        detail = response.text
+    return str(detail).replace(token, "…")
+
+
 def _exchange_setup_token(
     platform_url: str, token: str, machine_name: str
 ) -> dict:
@@ -98,19 +111,16 @@ def _exchange_setup_token(
     list_agent_registry()  # a damaged one fails here, before the one-time token is used
     setup_url = f"{platform_url.rstrip('/')}/cli-setup/{token}"
     machine_info = f"{platform.system()}/{platform.machine()}"
-    logger.info("Exchanging setup token at %s", setup_url)
+    logger.info("Exchanging setup token at %s", platform_url)
 
     response = httpx.post(
         setup_url,
         json={"machine_name": machine_name, "machine_info": machine_info},
         timeout=30.0,
     )
-    logger.debug("Setup response: %s %s", response.status_code, response.text[:500])
+    logger.debug("Setup response: %s", response.status_code)  # the body has the CLI token
     if response.status_code != 200:
-        try:
-            detail = response.json().get("detail", response.text)
-        except Exception:
-            detail = response.text
+        detail = refusal_detail(response, token)
         raise click.ClickException(f"Setup failed: {detail}")
     return response.json()
 
