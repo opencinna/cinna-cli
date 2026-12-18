@@ -34,6 +34,8 @@ from cinna.client import PROXY_MARKER_HEADER
 from cinna.errors import CinnaExit
 from cinna.main import cli
 
+from .conftest import needs_symlinks
+
 PLATFORM = "https://platform.example.com"
 PROXY_URL = f"{PLATFORM}/api/v1/cli/account/api-proxy"
 PUBLISH_URL = f"{PLATFORM}/api/v1/cli/account/artifacts"
@@ -221,6 +223,7 @@ def test_ordinary_files_are_kept(path):
     assert not is_artifact_excluded(path)
 
 
+@needs_symlinks
 def test_collect_files_lists_what_it_drops(tmp_path, report):
     (report / "data").mkdir()
     (report / "data" / "rows.csv").write_text("a,b\n")

@@ -1,6 +1,7 @@
 """Tests for the account workspace — `cinna account` / `cinna agent` / exec --agent."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -157,7 +158,8 @@ def test_account_config_roundtrip_and_perms(tmp_path, account_cfg):
     save_account_config(account_cfg, tmp_path)
     path = account_config_path(tmp_path)
     assert path.is_file()
-    assert (path.stat().st_mode & 0o777) == 0o600
+    if os.name != "nt":  # no POSIX modes there
+        assert (path.stat().st_mode & 0o777) == 0o600
     assert load_account_config(tmp_path) == account_cfg
 
 
@@ -260,14 +262,15 @@ def test_account_setup_creates_workspace(
     assert cfg.platform_url == "https://platform.example.com"
     assert cfg.frontend_url == "https://ui.example.com"
     assert cfg.machine_name == "laptop"
-    assert (account_config_path(root).stat().st_mode & 0o777) == 0o600
+    if os.name != "nt":  # no POSIX modes there
+        assert (account_config_path(root).stat().st_mode & 0o777) == 0o600
     assert (root / "agents").is_dir()
-    assert "Account Workspace" in (root / "CLAUDE.md").read_text()
+    assert "Account Workspace" in (root / "CLAUDE.md").read_text(encoding="utf-8")
     assert "cinna account agents" in result.output
 
     # Pre-approved-tools config: Bash(cinna:*) so cinna commands don't prompt,
     # plus auto-approval of the cinna-managed .mcp.json servers.
-    settings = json.loads((root / ".claude" / "settings.json").read_text())
+    settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert settings["permissions"]["allow"] == [
         "Bash(cinna:*)",
         "mcp__platform-knowledge",
@@ -280,19 +283,19 @@ def test_account_setup_creates_workspace(
     ]
 
     # Knowledge MCP proxy wiring (.mcp.json / opencode.json) in account mode.
-    mcp = json.loads((root / ".mcp.json").read_text())
+    mcp = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
     proxy = mcp["mcpServers"]["platform-knowledge"]
     assert proxy["command"] == "cinna"
     assert proxy["args"] == ["mcp-proxy"]
     assert proxy["env"]["CINNA_ACCOUNT_CONFIG"] == ".cinna/account.json"
-    opencode = json.loads((root / "opencode.json").read_text())
+    opencode = json.loads((root / "opencode.json").read_text(encoding="utf-8"))
     oc_proxy = opencode["mcp"]["platform-knowledge"]
     assert oc_proxy["command"] == ["cinna", "mcp-proxy"]
     assert oc_proxy["environment"]["CINNA_ACCOUNT_CONFIG"] == ".cinna/account.json"
 
     # Context package extracted under context/.
     mock_client.download_context_package.assert_called_once()
-    assert (root / "context" / "README.md").read_text() == "# Context index\n"
+    assert (root / "context" / "README.md").read_text(encoding="utf-8") == "# Context index\n"
     assert (root / "context" / "platform" / "README.md").is_file()
     assert (root / "context" / "api_reference" / "README.md").is_file()
     assert (root / "context" / "examples" / "platform_helper.py").is_file()
@@ -485,14 +488,14 @@ def test_refresh_context_replaces_tree(
     assert result.exit_code == 0, result.output
     assert "Context package installed" in result.output
 
-    assert (account_root / "context" / "README.md").read_text() == "# Context index\n"
+    assert (account_root / "context" / "README.md").read_text(encoding="utf-8") == "# Context index\n"
     assert not (account_root / "context" / "stale-file.md").exists()
     assert (account_root / "context" / "examples" / "platform_helper.py").is_file()
 
     # refresh-context also regenerates the orchestrator CLAUDE.md from the
     # bundled template, so a CLI upgrade's new commands reach existing
     # workspaces without a full re-setup.
-    claude_md = (account_root / "CLAUDE.md").read_text()
+    claude_md = (account_root / "CLAUDE.md").read_text(encoding="utf-8")
     assert "Orchestrator CLAUDE.md regenerated" in result.output
     assert "cinna account user-workspace list" in claude_md
     assert "cinna agent-api enable" in claude_md
@@ -518,7 +521,7 @@ def test_refresh_context_regenerates_child_agent_claude_md(
     assert result.exit_code == 0, result.output
     assert "Regenerated CLAUDE.md for 1 synced agent workspace" in result.output
 
-    regenerated = (child / "CLAUDE.md").read_text()
+    regenerated = (child / "CLAUDE.md").read_text(encoding="utf-8")
     assert "# OLD per-agent guide" not in regenerated
     assert "# Agent: CRM Agent" in regenerated
     # The freshly-shipped guidance (talking to the agent to test it) is present.
@@ -549,7 +552,7 @@ def test_refresh_context_failure_preserves_old_tree(
     result = runner.invoke(cli, ["account", "refresh-context"])
     assert result.exit_code == 0, result.output
     assert "Context package download failed" in result.output
-    assert (account_root / "context" / "README.md").read_text() == "# OLD index\n"
+    assert (account_root / "context" / "README.md").read_text(encoding="utf-8") == "# OLD index\n"
 
 
 @patch("cinna.account.AccountClient")
@@ -565,7 +568,7 @@ def test_refresh_context_self_heals_claude_settings(
     result = runner.invoke(cli, ["account", "refresh-context"])
     assert result.exit_code == 0, result.output
 
-    settings = json.loads((account_root / ".claude" / "settings.json").read_text())
+    settings = json.loads((account_root / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert settings["permissions"]["allow"] == [
         "Bash(cinna:*)",
         "mcp__platform-knowledge",
@@ -590,7 +593,7 @@ def test_refresh_context_preserves_user_claude_settings(
     result = runner.invoke(cli, ["account", "refresh-context"])
     assert result.exit_code == 0, result.output
     # The user's extra permission survives; only the artifact deny rules join.
-    settings = json.loads((claude_dir / "settings.json").read_text())
+    settings = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
     assert settings["permissions"]["allow"] == ["Bash(cinna:*)", "Bash(git:*)"]
     assert settings["permissions"]["deny"] == [
         "Bash(cinna artifacts share:*)",
@@ -599,9 +602,9 @@ def test_refresh_context_preserves_user_claude_settings(
     assert set(settings) == {"permissions"}
 
     # A second refresh changes nothing.
-    before = (claude_dir / "settings.json").read_text()
+    before = (claude_dir / "settings.json").read_text(encoding="utf-8")
     assert runner.invoke(cli, ["account", "refresh-context"]).exit_code == 0
-    assert (claude_dir / "settings.json").read_text() == before
+    assert (claude_dir / "settings.json").read_text(encoding="utf-8") == before
 
 
 def test_refresh_context_outside_account_workspace(runner, tmp_path, monkeypatch):
@@ -633,7 +636,7 @@ def test_context_extraction_rejects_malicious_members(
     ok = _install_context_package(account_cfg, account_root)
     assert ok is True
 
-    assert (account_root / "context" / "README.md").read_text() == "# safe\n"
+    assert (account_root / "context" / "README.md").read_text(encoding="utf-8") == "# safe\n"
     assert not evil_outside.exists()
     assert not (account_root / "evil.txt").exists()
     assert not (account_root / "abs.txt").exists()
@@ -653,13 +656,13 @@ def test_write_account_mcp_config_wires_account_mode(account_root):
     # Relative path (anchored at the workspace folder) so the folder is portable.
     expected_cfg = ".cinna/account.json"
 
-    mcp = json.loads((account_root / ".mcp.json").read_text())
+    mcp = json.loads((account_root / ".mcp.json").read_text(encoding="utf-8"))
     proxy = mcp["mcpServers"]["platform-knowledge"]
     assert proxy["command"] == "cinna"
     assert proxy["args"] == ["mcp-proxy"]
     assert proxy["env"]["CINNA_ACCOUNT_CONFIG"] == expected_cfg
 
-    opencode = json.loads((account_root / "opencode.json").read_text())
+    opencode = json.loads((account_root / "opencode.json").read_text(encoding="utf-8"))
     oc = opencode["mcp"]["platform-knowledge"]
     assert oc["type"] == "local"
     assert oc["command"] == ["cinna", "mcp-proxy"]
@@ -681,7 +684,7 @@ def test_refresh_context_regenerates_mcp_config(account_root, account_cfg):
         run_account_refresh_context()
 
     assert (account_root / ".mcp.json").is_file()
-    mcp = json.loads((account_root / ".mcp.json").read_text())
+    mcp = json.loads((account_root / ".mcp.json").read_text(encoding="utf-8"))
     assert "platform-knowledge" in mcp["mcpServers"]
 
 
@@ -1056,7 +1059,7 @@ def test_account_status_valid_token(mock_probe, runner, account_root, monkeypatc
     assert "Synced agents" in result.output
     assert "CRM Agent" in result.output
     assert "general-env" in result.output
-    assert "agents/crm-agent" in result.output
+    assert str(Path("agents/crm-agent")) in result.output
 
 
 @patch("cinna.account.probe_account_token")
@@ -1166,7 +1169,7 @@ def test_agent_sync_mints_and_bootstraps(
     assert config_arg.agent_id == "agent-789"
     assert root_arg == ws
 
-    assert "cd agents/hr-manager-agent/hr-manager-agent/" in result.output
+    assert f"cd {Path('agents/hr-manager-agent/hr-manager-agent')}/" in result.output
 
 
 @patch("cinna.account.PlatformClient")
@@ -2547,7 +2550,7 @@ def test_agent_api_spec_writes_to_file(
     out = tmp_path / "spec.json"
     result = runner.invoke(cli, ["agent-api", "spec", "CRM Agent", "-o", str(out)])
     assert result.exit_code == 0, result.output
-    assert json.loads(out.read_text()) == _SAMPLE_SPEC
+    assert json.loads(out.read_text(encoding="utf-8")) == _SAMPLE_SPEC
 
 
 @patch("cinna.account.AccountClient")
@@ -6138,11 +6141,11 @@ def test_agent_prompts_pull_writes_files_and_a_baseline(
     folder = _pull_prompts(runner, account_root)
     mock_client.get_agent.assert_called_once_with("agent-123")
     # Backticks survive byte-for-byte — no shell ever sees the text.
-    assert (folder / "workflow.md").read_text() == "You run `report.py` for the period.\n"
-    assert (folder / "refiner.md").read_text() == ""
-    assert (folder / "description.md").read_text() == "CRM reporting\n"
-    assert json.loads((folder / "example_prompts.json").read_text()) == ["run the report"]
-    baseline = json.loads((folder / ".pulled.json").read_text())
+    assert (folder / "workflow.md").read_text(encoding="utf-8") == "You run `report.py` for the period.\n"
+    assert (folder / "refiner.md").read_text(encoding="utf-8") == ""
+    assert (folder / "description.md").read_text(encoding="utf-8") == "CRM reporting\n"
+    assert json.loads((folder / "example_prompts.json").read_text(encoding="utf-8")) == ["run the report"]
+    baseline = json.loads((folder / ".pulled.json").read_text(encoding="utf-8"))
     assert baseline["agent_id"] == "agent-123"
     assert baseline["fields"]["workflow_prompt"] == AGENT_RECORD["workflow_prompt"]
 
@@ -6159,11 +6162,11 @@ def test_agent_prompts_pull_refuses_to_discard_unpushed_edits(
     assert result.exit_code != 0
     assert "Unpushed edits" in result.output
     assert "workflow.md" in result.output
-    assert (folder / "workflow.md").read_text() == "My unpushed edit.\n"
+    assert (folder / "workflow.md").read_text(encoding="utf-8") == "My unpushed edit.\n"
 
     result = runner.invoke(cli, ["agent", "prompts", "pull", "CRM Agent", "--force"])
     assert result.exit_code == 0, result.output
-    assert (folder / "workflow.md").read_text() == "You run `report.py` for the period.\n"
+    assert (folder / "workflow.md").read_text(encoding="utf-8") == "You run `report.py` for the period.\n"
 
 
 @patch("cinna.account.AccountClient")

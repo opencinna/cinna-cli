@@ -54,7 +54,7 @@ def test_load_config_tolerates_unknown_git_keys(tmp_path, sample_config):
     cfg_path = tmp_path / ".cinna" / "config.json"
     import json
 
-    data = json.loads(cfg_path.read_text())
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
     data["git"] = {"clone_path": "/x", "subdir": "s", "future_field": "ignored"}
     cfg_path.write_text(json.dumps(data))
     loaded = load_config(tmp_path)
@@ -235,10 +235,10 @@ def test_link_creates_tree_and_preserves_inflight(git_env, tmp_path, sample_conf
     assert (clone / ".git").exists()
     assert gv.is_linked(clone)
     # The backend-owned manifest + .gitignore were restored from the remote.
-    assert (ws_root / "cinna.agent.json").read_text().startswith('{"name": "hr-bot"')
-    assert "workspace/credentials/" in (ws_root / ".gitignore").read_text()
+    assert (ws_root / "cinna.agent.json").read_text(encoding="utf-8").startswith('{"name": "hr-bot"')
+    assert "workspace/credentials/" in (ws_root / ".gitignore").read_text(encoding="utf-8")
     # The live edit survived (NOT --hard) and shows as an uncommitted change.
-    assert (ws_root / "workspace" / "scripts" / "main.py").read_text() == "print('LIVE')\n"
+    assert (ws_root / "workspace" / "scripts" / "main.py").read_text(encoding="utf-8") == "print('LIVE')\n"
     status = gv.status(sample_config, ws_root)
     assert "workspace/scripts/main.py" in status
     # Config + registry recorded the link.
@@ -265,14 +265,14 @@ def test_link_restores_versioned_files_absent_from_live(git_env, tmp_path, sampl
 
     # Restored from the committed tree so it stays versioned.
     plug = ws_root / "workspace" / "plugins" / "demo" / "p1.txt"
-    assert plug.read_text() == "plugin v1\n"
+    assert plug.read_text(encoding="utf-8") == "plugin v1\n"
     status = gv.status(sample_config, ws_root)
     assert "plugins/demo/p1.txt" not in status  # NOT a pending deletion
     # The live edit still surfaces as a normal modification.
     assert "workspace/scripts/main.py" in status
     # Repo-root shared files (in the sparse cone) are restored too, so the tree
     # isn't left permanently dirty (which would block pull --rebase).
-    assert (clone / "README.md").read_text() == "repo root readme\n"
+    assert (clone / "README.md").read_text(encoding="utf-8") == "repo root readme\n"
     assert "README.md" not in status
 
     # A commit keeps the plugin in the repo (does not delete it).
@@ -402,12 +402,12 @@ def test_checkout_version_restores_workspace(git_env, tmp_path, sample_config):
     main_py = ws_root / "workspace" / "scripts" / "main.py"
     main_py.write_text("print('v3')\n")
     gv.commit(sample_config, ws_root, "v3")
-    assert main_py.read_text() == "print('v3')\n"
+    assert main_py.read_text(encoding="utf-8") == "print('v3')\n"
 
     # Restore the first version's workspace without moving HEAD.
     restored = gv.checkout_version(sample_config, ws_root, first)
     assert restored == ["hr-bot/workspace"]
-    assert main_py.read_text() == "print('LIVE')\n"
+    assert main_py.read_text(encoding="utf-8") == "print('LIVE')\n"
     # HEAD is still on the v3 commit (uncommitted restore).
     head_msg = subprocess.run(
         ["git", "log", "-1", "--oneline"], cwd=str(clone), capture_output=True, text=True
@@ -429,7 +429,7 @@ def test_link_relayout_on_subdir_mismatch(git_env, tmp_path, sample_config):
     new_ws = clone / "bots-hr"
     assert result.workspace_root == new_ws
     assert (new_ws / ".cinna" / "config.json").is_file()
-    assert (new_ws / "workspace" / "scripts" / "main.py").read_text() == "print('LIVE')\n"
+    assert (new_ws / "workspace" / "scripts" / "main.py").read_text(encoding="utf-8") == "print('LIVE')\n"
     assert not (clone / "hr-bot").exists()
 
 
@@ -526,15 +526,15 @@ def test_link_refreshes_claude_md_pointer(git_env, tmp_path, sample_config):
     clone, ws_root = _make_local_agent(tmp_path, "hr-bot", sample_config)
     # Seed a not-yet-versioned CLAUDE.md (as setup would, before link).
     regenerate_claude_md(sample_config, ws_root)
-    assert "not git-versioned" in (ws_root / "CLAUDE.md").read_text() or \
-        "not** git-versioned" in (ws_root / "CLAUDE.md").read_text()
+    assert "not git-versioned" in (ws_root / "CLAUDE.md").read_text(encoding="utf-8") or \
+        "not** git-versioned" in (ws_root / "CLAUDE.md").read_text(encoding="utf-8")
 
     coords = gv.GitCoordinates(
         vcs_enabled=True, repo_url=str(remote), subdir="hr-bot", ref="main"
     )
     gv.link(sample_config, Mock(), ws_root, coords)
 
-    claude = (ws_root / "CLAUDE.md").read_text()
+    claude = (ws_root / "CLAUDE.md").read_text(encoding="utf-8")
     assert "ENABLED for this agent" in claude
     assert (ws_root / "GIT_VERSIONING.md").exists()
 
@@ -613,7 +613,7 @@ def test_commit_leaves_credentials_alone(
     assert "credentials" not in files
     # Still tracked, still the live content on disk.
     assert _out(["ls-files"], clone).count("credentials/") == 3
-    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert (ws_root / "workspace/credentials/edit.json").read_text(encoding="utf-8") == "live"
     assert not (ws_root / "workspace/credentials/gone.json").exists()
 
     out = capsys.readouterr().out
@@ -641,8 +641,8 @@ def test_pull_is_not_blocked_by_credentials(creds_repo, tmp_path, sample_config)
     _git(["push", "origin", "main"], tmp_path / "seed")
 
     gv.pull(sample_config, ws_root)
-    assert (ws_root / "workspace/main.py").read_text() == "upstream"
-    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert (ws_root / "workspace/main.py").read_text(encoding="utf-8") == "upstream"
+    assert (ws_root / "workspace/credentials/edit.json").read_text(encoding="utf-8") == "live"
     assert not (ws_root / "workspace/credentials/gone.json").exists()
     flags = _out(["ls-files", "-v"], clone).splitlines()
     assert not [line for line in flags if line[0].islower()]
@@ -652,7 +652,7 @@ def test_pull_is_not_blocked_by_credentials(creds_repo, tmp_path, sample_config)
     _git(["push", "origin", "main"], tmp_path / "seed")
     with pytest.raises(Exception, match="pull"):
         gv.pull(sample_config, ws_root)
-    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert (ws_root / "workspace/credentials/edit.json").read_text(encoding="utf-8") == "live"
 
 
 def test_checkout_neither_restores_nor_deletes_credentials(creds_repo, sample_config):
@@ -663,11 +663,11 @@ def test_checkout_neither_restores_nor_deletes_credentials(creds_repo, sample_co
     _touch_credentials(ws_root)
 
     gv.checkout_version(sample_config, ws_root, first)
-    assert (ws_root / "workspace/main.py").read_text() == "committed"
-    assert (ws_root / "workspace/credentials/edit.json").read_text() == "live"
+    assert (ws_root / "workspace/main.py").read_text(encoding="utf-8") == "committed"
+    assert (ws_root / "workspace/credentials/edit.json").read_text(encoding="utf-8") == "live"
     assert (ws_root / "workspace/credentials/new.json").exists()
     assert not (ws_root / "workspace/credentials/gone.json").exists()
-    assert (ws_root / "credentials/edit.json").read_text() == "live"
+    assert (ws_root / "credentials/edit.json").read_text(encoding="utf-8") == "live"
 
 
 def test_tracked_under(creds_repo, tmp_path):

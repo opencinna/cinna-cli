@@ -16,6 +16,8 @@ from cinna.account import AccountConfig
 from cinna.mcp_proxy import create_account_mcp_server, create_mcp_server
 from cinna.messages_send import MessagesAvailability
 
+from .conftest import needs_symlinks
+
 BASE = "https://platform.example.com"
 ACCOUNT_ROUTE = f"{BASE}/api/v1/cli/account/messages/drafts"
 AGENT_ROUTE = f"{BASE}/api/v1/cli/agents/agent-123/messages/drafts"
@@ -311,6 +313,7 @@ def test_absolute_path_outside_refused(account_cfg, account_root):
     )
 
 
+@needs_symlinks
 def test_symlinks_refused(account_cfg, account_root):
     target = account_root / "real.txt"
     target.write_text("x")

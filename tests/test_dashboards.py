@@ -638,7 +638,7 @@ def test_claude_md_fills_in_the_reference_and_the_kit_path(account_root):
                          environment_id="e", template="python", bundle_id=BUNDLE)
     save_config(config, child)
     regenerate_claude_md(config, child)
-    text = (child / "CLAUDE.md").read_text()
+    text = (child / "CLAUDE.md").read_text(encoding="utf-8")
     assert f"cinna://component/bundle:{BUNDLE}/<name>" in text
     assert "../../context/local-kit/skills/cinna-dashboards/SKILL.md" in text
     assert "{dashboards_section}" not in text
@@ -659,10 +659,10 @@ def test_claude_md_follows_the_environments_platform_skills(account_root):
     from cinna.config import load_config
 
     assert load_config(child).platform_skills == [{"name": "cinna-dashboards", "kit_path": "skills/cinna-dashboards"}]
-    assert "../../context/local-kit/skills/cinna-dashboards/SKILL.md" in (child / "CLAUDE.md").read_text()
+    assert "../../context/local-kit/skills/cinna-dashboards/SKILL.md" in (child / "CLAUDE.md").read_text(encoding="utf-8")
 
     generate_context_files({"building_prompt": "x", "platform_skills": [{"name": "cinna-tasks"}]}, config, child)
-    text = (child / "CLAUDE.md").read_text()
+    text = (child / "CLAUDE.md").read_text(encoding="utf-8")
     assert "has no `cinna-dashboards` skill yet" in text and "cinna agent rebuild-env crm-agent" in text
 
 
@@ -673,13 +673,13 @@ def test_claude_md_without_bundle_id_or_account(tmp_path):
                          environment_id="e", template="python")
     save_config(config, tmp_path)
     regenerate_claude_md(config, tmp_path)
-    text = (tmp_path / "CLAUDE.md").read_text()
+    text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
     assert "cinna dashboards ref crm-agent <name>" in text
     assert "this standalone workspace has no copy" in text
 
     config.agent_name = "Deal desk agent"
     regenerate_claude_md(config, tmp_path)
-    text = (tmp_path / "CLAUDE.md").read_text()
+    text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
     assert "`cinna dashboards ref 'Deal desk agent' <name>`" in text
     # Every command line in the section quotes the name, not just ref.
     for line in (

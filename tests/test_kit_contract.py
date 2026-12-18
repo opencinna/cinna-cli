@@ -27,6 +27,8 @@ from cinna.kit_contract import (
     utf16_sort_key,
 )
 
+from .conftest import needs_posix_modes, needs_symlinks
+
 RULES = DEFAULT_SECRET_FILE_RULES
 
 
@@ -287,7 +289,7 @@ def test_stray_whitespace_is_stripped_and_said_out_loud(tmp_path, capsys):
 
     contract = resolve_export_contract(agent, ())
     assert contract.patterns == ["temp/"]
-    assert "stray whitespace" in capsys.readouterr().out
+    assert "stray whitespace" in " ".join(capsys.readouterr().out.split())
 
 
 def test_secret_rules_come_from_the_contract(tmp_path):
@@ -331,6 +333,7 @@ def test_collect_export_tree_applies_both_gates(tmp_path):
     assert not [f for f in files if f.startswith("credentials/")]
 
 
+@needs_symlinks
 def test_collect_export_tree_never_follows_or_lists_symlinks(tmp_path):
     agent = tmp_path / "invoice-watcher"
     outside = tmp_path / "outside"
@@ -344,6 +347,7 @@ def test_collect_export_tree_never_follows_or_lists_symlinks(tmp_path):
     assert files == ["keep.txt"]
 
 
+@needs_posix_modes
 def test_collect_export_tree_records_what_it_could_not_read(tmp_path):
     agent = tmp_path / "invoice-watcher"
     (agent / "scripts").mkdir(parents=True)

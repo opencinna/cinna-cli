@@ -8,6 +8,7 @@ account workspace in place. These tests pin that contract.
 
 import base64
 import json
+import os
 import stat
 import uuid
 from pathlib import Path
@@ -906,8 +907,12 @@ def test_cinna_exit_show_renders_json_only_in_json_mode(capsys):
 def test_cinna_mutagen_bin_override(tmp_path, monkeypatch):
     from cinna.mutagen_runtime import detect_local_mutagen, mutagen_binary
 
-    fake = tmp_path / "mutagen"
-    fake.write_text("#!/bin/sh\necho 'Mutagen version 0.18.1'\n")
+    if os.name == "nt":
+        fake = tmp_path / "mutagen.cmd"
+        fake.write_text("@echo Mutagen version 0.18.1\n")
+    else:
+        fake = tmp_path / "mutagen"
+        fake.write_text("#!/bin/sh\necho 'Mutagen version 0.18.1'\n")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("CINNA_MUTAGEN_BIN", str(fake))
     assert mutagen_binary() == str(fake)

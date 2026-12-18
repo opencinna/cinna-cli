@@ -15,6 +15,8 @@ from cinna.sync import extract_workspace_tarball
 from cinna.sync_scope import NEVER_SYNC, Scope, never_synced
 from cinna.sync_session import session_name
 
+from .conftest import needs_symlinks
+
 
 def _ok(stdout="", returncode=0, stderr=""):
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
@@ -299,6 +301,7 @@ def test_cleanup_waits_while_any_session_here_lacks_the_list(fake):
     assert fake.credentials.exists() and marker.exists()
 
 
+@needs_symlinks
 def test_symlinked_credentials_are_never_removed(fake, tmp_path):
     """`/credentials/` ignores directories only: removing a link would sync."""
     target = tmp_path / "elsewhere"

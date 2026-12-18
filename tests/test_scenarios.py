@@ -387,7 +387,7 @@ def test_scenarios_run_out_writes_a_markdown_report(runner, account_root, tmp_pa
     )
 
     assert result.exit_code == 0, result.output
-    text = report.read_text()
+    text = report.read_text(encoding="utf-8")
     assert "# Scenario run — CRM Agent" in text
     assert "## who_is_away.md" in text
     assert "| # | Say | Expect | Reply | Tools | Outcome | Verdict |" in text

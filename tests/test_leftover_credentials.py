@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,8 @@ from cinna import leftover_credentials, sync_session
 from cinna.config import list_agent_registry, save_config, upsert_agent_registry
 from cinna.main import cli
 from cinna.sync_session import NEVER_SYNC, session_name
+
+from .conftest import needs_symlinks
 
 
 @pytest.fixture
@@ -79,7 +82,7 @@ def test_default_is_no(env):
 
 def test_yes_at_the_prompt_removes_it(env):
     out = _doctor(input="y\n")
-    assert "credentials.json" in out and "files/mine.key" in out
+    assert "credentials.json" in out and str(Path("files/mine.key")) in out
     assert "keeps its own" in " ".join(out.split())
     assert not env.folder.exists()
     assert list((env.root / ".cinna" / "sync").iterdir()) == []
@@ -92,7 +95,7 @@ def test_yes_flag_does_not_cover_it(env):
 
 
 def test_dry_run_lists_it(env):
-    assert "files/mine.key" in _doctor("--dry-run")
+    assert str(Path("files/mine.key")) in _doctor("--dry-run")
     assert env.folder.exists()
 
 
@@ -219,6 +222,7 @@ def test_needs_the_agents_own_config(env):
 
 
 @pytest.mark.parametrize("which", ["credentials", "workspace"])
+@needs_symlinks
 def test_symlink_is_never_offered(which, env, tmp_path_factory):
     link = env.folder if which == "credentials" else env.folder.parent
     target = tmp_path_factory.mktemp("kit") / which

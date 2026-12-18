@@ -152,6 +152,7 @@ def test_manifest_slug_fits_the_kit_schema(name, slug):
     assert re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}", slug)
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Windows has no time.tzset")
 def test_fetched_files_get_their_utc_dates(tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     time.tzset()
@@ -389,7 +390,13 @@ def test_a_session_that_survives_blocks_the_deletion(saved_session, sample_confi
 def test_an_edit_during_unsync_keeps_the_copy(container, sample_config, workspace_root, monkeypatch):
     ws = workspace_dir(workspace_root)
     write(ws, "main.py", "code")
-    monkeypatch.setattr(sync_files, "require_synced", lambda *_a: write(ws, "main.py", os.urandom(9).hex()))
+    edits = []
+
+    def edit(*_args):
+        edits.append("x")  # a new size each time: quick rewrites can share an mtime
+        write(ws, "main.py", "".join(edits))
+
+    monkeypatch.setattr(sync_files, "require_synced", edit)
     monkeypatch.setattr(sync_session, "stop", lambda _c: pytest.fail("session ended"))
     with pytest.raises(CinnaExit) as err:
         sync_files.detach_synced(sample_config, workspace_root, workspace_root)

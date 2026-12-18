@@ -466,7 +466,7 @@ ADVISOR_ROW = (
 
 
 def test_agent_template_advisor_row_is_verbatim():
-    text = (TEMPLATES / "CLAUDE.md.template").read_text()
+    text = (TEMPLATES / "CLAUDE.md.template").read_text(encoding="utf-8")
     assert ADVISOR_ROW + "\n" in text
     advise = text[text.index("### Advise before you build"): text.index("## 2. Workspace layout")]
     rows = [l for l in advise.splitlines() if l.startswith("|")]
@@ -474,7 +474,7 @@ def test_agent_template_advisor_row_is_verbatim():
 
 
 def test_agent_template_step_one_searches_first():
-    text = (TEMPLATES / "CLAUDE.md.template").read_text()
+    text = (TEMPLATES / "CLAUDE.md.template").read_text(encoding="utf-8")
     steps = text[text.index("## 11. Building a new capability"): text.index("## 12. Scheduled")]
     assert "\n1. **Search before you build.** `cinna capabilities search" in steps
     assert "\n13. **Check sync status:**" in steps
@@ -482,7 +482,7 @@ def test_agent_template_step_one_searches_first():
 
 
 def test_account_template_workflow_and_command_row():
-    text = (TEMPLATES / "ACCOUNT_CLAUDE.md.template").read_text()
+    text = (TEMPLATES / "ACCOUNT_CLAUDE.md.template").read_text(encoding="utf-8")
     workflow = text[text.index("## Workflow"): text.index("## Creating agents")]
     assert workflow.index("1. **Search before you build.**") < workflow.index("2. `cinna account agents`")
     assert "| `cinna capabilities search \"<need>\"" in text

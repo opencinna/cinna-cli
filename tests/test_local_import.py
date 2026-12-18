@@ -25,6 +25,8 @@ from cinna.local_import import (
 from cinna import kit_contract
 from cinna.main import cli
 
+from .conftest import needs_posix_modes
+
 SECRET = "hunter2-do-not-print-me"
 AGENT_ID = "agent-new-1"
 
@@ -333,6 +335,7 @@ def test_plan_copy_withholds_dotenv_suffixes_from_the_plan(tmp_path):
     assert ".env.example" in files
 
 
+@needs_posix_modes
 def test_plan_copy_never_reads_a_tree_it_could_not_see(tmp_path):
     src = make_local_agent(tmp_path)
     (src / "scripts").chmod(0o000)
@@ -1165,6 +1168,7 @@ def test_content_hash_line_format_matches_the_desktop(tmp_path):
     )
 
 
+@needs_posix_modes
 def test_content_hash_refuses_a_file_it_could_not_read(tmp_path):
     agent = tmp_path / "a"
     agent.mkdir()

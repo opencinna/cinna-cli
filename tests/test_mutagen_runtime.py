@@ -28,7 +28,8 @@ def test_parse_version_unknown_format():
 
 
 @patch("cinna.mutagen_runtime.shutil.which")
-def test_detect_local_mutagen_missing(mock_which):
+def test_detect_local_mutagen_missing(mock_which, monkeypatch):
+    monkeypatch.delenv("CINNA_MUTAGEN_BIN", raising=False)
     mock_which.return_value = None
     assert detect_local_mutagen() is None
 

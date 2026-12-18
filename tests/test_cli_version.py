@@ -1,5 +1,8 @@
 """Installed-vs-pinned cinna-cli version (the platform's discovery document)."""
 
+import json
+from pathlib import Path
+
 import httpx
 import pytest
 import respx
@@ -83,9 +86,9 @@ def test_editable_install_is_detected_and_names_its_checkout(monkeypatch):
 
     _patch_distribution(
         monkeypatch,
-        '{"url":"file:///Users/dev/cinna-cli","dir_info":{"editable":true}}',
+        json.dumps({"url": Path("cinna-cli").resolve().as_uri(), "dir_info": {"editable": True}}),
     )
-    assert editable_install_source() == "/Users/dev/cinna-cli"
+    assert editable_install_source() == str(Path("cinna-cli").resolve())
 
 
 @pytest.mark.parametrize(

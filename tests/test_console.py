@@ -14,7 +14,9 @@ def test_a_pipe_gets_room_for_a_table(monkeypatch):
 
 def test_columns_still_sets_the_width(monkeypatch):
     monkeypatch.setenv("COLUMNS", "100")
-    assert console._Console(file=io.StringIO()).width == 100
+    tested = console._Console(file=io.StringIO())
+    # Rich keeps one column free on an old Windows console.
+    assert tested.width == 100 - tested.legacy_windows
 
 
 def test_an_explicit_width_still_wins(monkeypatch):
