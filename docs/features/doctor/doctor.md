@@ -72,6 +72,11 @@ classified:
   `workspace/credentials/` from when it synced. Doctor lists each folder with its file
   names (never contents) and can remove it; see the guardrail below.
 
+- **Paths that do not sync** — what Mutagen could not read or write on either side (on
+  Windows, often a file that a program has open), and what the container has that this
+  computer cannot hold (Windows: some names, and symlinks). Report-only, with the reason;
+  see [Live Sync](../live_sync/live_sync.md).
+
 Alongside the broken findings, doctor also surfaces every **healthy, still-running
 `cinna-*` session** as the "active" inventory — tagged with the agent name and
 on-disk folder it serves — so the user always sees the daemon's full picture.
@@ -157,6 +162,12 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
 - **Daemon-down is non-fatal.** If the Mutagen daemon is down or Mutagen is
   missing, the session list comes back empty and doctor still does its
   registry-only work (stale folders, token findings).
+- **A damaged registry stops doctor.** It is the error `registry_unreadable`, and the file
+  stays as it is. Doctor does not repair it: which agents it held is not known.
+- **The upgrade command fits the system.** When cinna-cli is behind the platform's pin,
+  Windows also gets the Python version to use and the advice to stop every cinna process
+  first.
+- **On Windows the repairs were not tested**, only the report (`--dry-run`).
 - **Fail-soft per finding.** Applying one fix that errors logs that finding's
   error and continues with the rest — one bad re-mint doesn't abort the sweep.
 

@@ -117,7 +117,11 @@ Related (documented here as integration points): `cinna agent sync` →
   `.cinna/account.json` (mirrors the per-agent `find_workspace_root`); raises
   `AccountConfigNotFoundError`.
 - `src/cinna/account.py:load_account_config()` / `save_account_config()` —
-  tolerant load (drops unknown keys) and 0600 write (the file holds the token).
+  tolerant load (drops unknown keys) and 0600 write (the file holds the token; the mode
+  has no effect on Windows).
+- `src/cinna/account.py:_exchange_account_setup_token()` — logs the server and the status
+  only; `src/cinna/bootstrap.py:refusal_detail()` masks the token in what the server
+  answered. (`tests/test_logging.py`)
 - `src/cinna/account.py:parse_account_setup_input()` — accepts curl/URL/raw-token
   forms; **requires `/cli-setup/account/`** so a per-agent URL is rejected, and a
   bare token falls back to `CINNA_PLATFORM_URL`.
@@ -385,5 +389,6 @@ All consumed by `src/cinna/client.py:AccountClient` with the account token
 - **Credentials carry no secret** — create/update bodies are metadata only.
   (`tests/test_account.py:test_credentials_create_draft_lists_required_fields`)
 - **Safe extraction** — the context tarball reuses the path-traversal/absolute/
-  symlink-rejecting extractor.
+  symlink-rejecting extractor; an old `context/` is deleted with
+  `src/cinna/platform_compat.py:remove_tree()`.
   (`tests/test_account.py:test_context_extraction_rejects_malicious_members`)

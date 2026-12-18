@@ -37,12 +37,13 @@ a Python CLI; all logic lives in `src/cinna/`, tests in `tests/`.
   platform discovery document.
 - Tests: `tests/test_bootstrap.py` (setup-input parsing, slug normalization),
   `tests/test_config.py` (config round-trip, the registry upsert/preserve/clear
-  semantics, `0600` perms, corrupt-file recovery, layout helpers),
+  semantics, `0600` perms, the lock between processes, a damaged registry, layout helpers),
   `tests/test_context.py` (guide / MCP / gitignore generation, synced prompt-ref
   discovery for teardown), `tests/test_onboarding.py` (exit-code mapping,
   `--no-input` on every prompt site, `--json`, `CINNA_MUTAGEN_BIN`, version pin
   in status / doctor), `tests/test_cli_version.py` (pin lookup + comparison),
-  `tests/test_mutagen_runtime.py`.
+  `tests/test_mutagen_runtime.py`, `tests/test_logging.py` (no token in output or log, the
+  log with several writers), `tests/test_platform_compat.py` (install hints, completion).
 
 ## Command surface
 
@@ -197,7 +198,8 @@ package version.
 ### Completion
 - `src/cinna/main.py:completion()` — runs `cinna` with `_CINNA_COMPLETE=<shell>_source`
   to emit the script; `--install` appends an idempotent snippet via
-  `_install_target()` to the shell rc. `_detect_shell()` reads `$SHELL`.
+  `_install_target()` to the shell rc. `_detect_shell()` reads `$SHELL`; on Windows
+  without one it fails with "not supported in PowerShell".
 
 ## Config & registry
 
@@ -210,13 +212,17 @@ package version.
 
 The per-user registry `~/.cinna/agents.json` <!-- nocheck --> maps
 `agent_id → {platform_url, cli_token, workspace_path, frontend_url?, git?}`, written
-`0600` (`src/cinna/config.py:_write_registry()`), via atomic temp-file replace and
-guarded by a thread lock. `src/cinna/config.py:upsert_agent_registry()` uses a
+`0600` (`src/cinna/config.py:_write_registry()`), via atomic temp-file replace. Changes go
+through `src/cinna/config.py:_registry_change()`, which reads, changes and writes under a
+lock between threads and processes (`~/.cinna/agents.lock`). <!-- nocheck -->
+`src/cinna/config.py:upsert_agent_registry()` uses a
 `_PRESERVE_GIT` sentinel: an omitted `git` keeps any stored block (so a sync/dev
 re-upsert of credentials never strips a linked agent's git coordinates), a dict
 sets it, and `None` clears it. `remove_agent_registry()` drops a row;
-`list_agent_registry()` / `lookup_agent_registry()` read it. A corrupt registry
-file is treated as empty rather than crashing (`_read_registry()`).
+`list_agent_registry()` / `lookup_agent_registry()` read it. A registry file
+that is damaged or cannot be read is an error (`registry_unreadable`) and stays as it is
+(`_read_registry()`): taken as empty, the next write would drop every other agent.
+`_exchange_setup_token()` reads it first, so that it does not cost the one-time token.
 `workspace_path` always stays the agent dir so `list` / `doctor` resolve configs
 unchanged.
 
@@ -263,7 +269,13 @@ table and the token lifecycle.
   check reports "already set up".
 - **Registry preserve sentinel** — any credential re-upsert without a `git` arg must
   keep a linked agent's git block (`tests/test_config.py`).
-- **Registry holds JWTs** — `agents.json` must stay `0600`; verified by
+- **Tokens stay out of the log and of errors** — `_exchange_setup_token()` logs the server
+  and the status only; `src/cinna/bootstrap.py:refusal_detail()` masks the token before the
+  text is cut; `src/cinna/main.py:CinnaGroup` names only the server in a network error.
+  (`tests/test_logging.py`)
+- **`cinna.log` has several writers** — `src/cinna/logging.py:LogFileHandler`, also used by
+  the MCP proxy; `close_log()` before a command deletes it.
+- **Registry holds JWTs** — `agents.json` must stay `0600` (POSIX); verified by
   `tests/test_config.py`.
 - **Teardown asymmetry** — `disconnect` keeps `workspace/`; `disconnect-all` deletes
   whole directories. `remove_workspace_artifacts()` must discover synced prompt-ref

@@ -44,6 +44,10 @@ lives in `src/cinna/`, tests in `tests/`.
 - `src/cinna/doctor.py:_daemon_config()` — a throwaway `CinnaConfig` carrying only
   the daemon env (`MUTAGEN_SSH_PATH`, identical for every agent), built from the
   first registry entry; needed for `list_all_sessions`/`terminate_named`.
+- `src/cinna/doctor.py:_collect_sync_problems()` — `(agent, sentence)` per path that does
+  not sync, from `sync_session.problems()` and `sync_scope.describe_unstorable()`. Not a
+  `Finding`: there is nothing to apply. Printed on every run by `_print_sync_problems()`.
+  (`tests/test_not_syncing.py`.)
 - `src/cinna/doctor.py:_label_for()` — display label: the agent's `agent_name`
   from its config when readable, else the first 8 chars of the agent id.
 - `src/cinna/doctor.py:_account_root_for()` — walks up via

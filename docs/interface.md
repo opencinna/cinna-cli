@@ -61,10 +61,10 @@ The status-and-activity view. Layout:
 | Status-transition lines               | `_emit_events` diffing `status` between consecutive records       | [§3 status](./mutagen_capabilities.md#3-side-suffixed-status-values)              |
 | Endpoint connect/disconnect lines     | `_emit_events` diffing `alpha.connected` / `beta.connected`       | [§1 JSON shape](./mutagen_capabilities.md#1-mutagen-sync-list--template-json--output-shape) |
 | Cycle-complete line with byte delta   | `_emit_cycle_complete` diffing `(alpha|beta).{files,totalFileSize}` against a pre-cycle snapshot | [§1 JSON shape](./mutagen_capabilities.md#1-mutagen-sync-list--template-json--output-shape); `successfulCycles` as edge trigger |
-| Scan / transition problem lines       | `_emit_problem_events` reading `(alpha|beta)(Scan|Transition)Problems[]` | [§1 JSON shape](./mutagen_capabilities.md#1-mutagen-sync-list--template-json--output-shape) |
+| Scan / transition problem lines       | `_emit_problem_events` reading `(alpha|beta).(scan|transition)Problems[]`; `cinna sync status` and `doctor` show the same problems as sentences | [§1 JSON shape](./mutagen_capabilities.md#1-mutagen-sync-list--template-json--output-shape) |
 | Conflict log lines (`conflict: …`)    | `_emit_conflict_events` reading `conflicts[]`                     | [§6 conflict JSON shape](./mutagen_capabilities.md#6-conflict-json-shape)        |
 | `error: …` line                       | `lastError` field                                                  | [§1 JSON shape](./mutagen_capabilities.md#1-mutagen-sync-list--template-json--output-shape) |
-| Activity log file (`cinna.log`)       | Every TUI line is also routed to the `cinna.sync_tui` logger      | Independent of Mutagen — survives TUI close                                       |
+| Activity log file (`cinna.log`)       | Every TUI line is also routed to the `cinna.sync_tui` logger      | Independent of Mutagen — survives TUI close. Shared with other cinna processes; moved at 5 MB |
 
 ### How updates are delivered
 
@@ -108,6 +108,12 @@ Verbatim output of `mutagen sync list --long <session>`, refreshed every 2 secon
 ### Why not source from disk?
 
 Because Mutagen 0.18.1 in `two-way-safe` does **not** write `.conflict.<side>.<ts>` files — both sides keep their own version and only the JSON state records the divergence. See [§7](./mutagen_capabilities.md#7--two-way-safe-does-not-write-conflictsidets-files). If a future mutagen version starts writing these copies again, `src/cinna/sync_session.py:list_conflicts` and `group_conflicts` are still in place and can be wired back in as a secondary data source.
+
+---
+
+## Systems
+
+The TUI is the same on macOS, Linux and Windows. Its Mutagen processes are started with `platform_compat.DETACHED`, so `Ctrl-C` reaches the TUI and not them. On Windows it was driven through a pseudo-console; mouse and resizing were not tried there.
 
 ---
 

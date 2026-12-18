@@ -65,7 +65,8 @@ holds.
    `--add ana@example.com=maintain`, `--remove <principal>` change them.
 9. **Bring a library agent to the cloud.** `cinna agent import --from-library
    <slug>` runs the ordinary [local agent import](../local_agent_import/local_agent_import.md)
-   on your `Local/` copy, or on a temporary clone when you have none.
+   on your `Local/` copy, or on a temporary clone when you have none. The clone is
+   deleted afterwards, also on Windows, where git's files are read-only.
 10. **Every verb takes `--json`** for assistants; a refusal is then a final
     `{"result": "error", "code": …, "detail": …}` line carrying the server's
     code when it sent one.

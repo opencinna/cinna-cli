@@ -119,6 +119,9 @@ refusal renders as the JSON error line.
   `test_clean_concurrent_changes_rebase_once`.
 - A refused first share creates nothing on the server and removes its fresh
   `.git` — `test_secret_refused_before_anything_leaves`.
+- Delete a clone or a `.git` with `src/cinna/platform_compat.py:remove_tree()`, never
+  `shutil.rmtree()`: git's objects are read-only, and Windows then keeps them
+  (`tests/test_platform_compat.py:test_remove_tree_removes_read_only_files`).
 - `cinna.log` is written to the cwd (`src/cinna/logging.py:setup_logging()`),
   so it must stay excluded or every share run from inside the folder commits
   it — `test_up_to_date_after`.

@@ -143,9 +143,16 @@ conventions regardless of whether git is on.
 - **Legacy flat workspace.** A pre-Model-A folder that becomes git-versioned is
   **not** auto-converted; `cinna git link` prints a disconnect + re-sync
   instruction instead of silently moving files.
-- **File modes aren't tracked.** The tarball and Mutagen don't preserve the
-  executable bit and the container is the runtime, so the clone sets
-  `core.fileMode false` — x-bit-only diffs never show up as spurious changes.
+- **File modes aren't tracked.** The first download drops the executable bit, and Windows
+  has none, so the clone sets `core.fileMode false` — x-bit-only diffs never show up as
+  spurious changes.
+- **Line ends are git's decision.** `cinna git` does not set `core.autocrlf`. Git for
+  Windows often turns LF into CRLF at checkout; sync then carries the CRLF to the
+  container, where a `.sh` file fails. Set `core.autocrlf` to `input` or `false` for such a
+  repo, or add a `.gitattributes` with `*.sh text eol=lf`.
+- **git on Windows sometimes refuses its own new files** (`unable to write file
+  .git/objects/…: Permission denied`) while several git commands run at once. Nothing is
+  broken: run the command again.
 
 - **`credentials/` never goes through `cinna git`.** Both `workspace/credentials/`
   and, in v3 trees, `credentials/` at the agent root, whatever the repo's

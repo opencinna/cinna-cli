@@ -340,6 +340,37 @@ session lifecycle, or resolution — that's where the subtle bugs live.
   the container before the local folder goes; the container's file list is unchanged
   otherwise. With an open conflict: exit 1, `unsynced_changes`, nothing deleted.
 
+### 23. What this computer cannot hold or write is reported
+
+- **Goal:** nothing is renamed, deleted or silently left out.
+- **Setup:** a test agent synced from **Windows without developer mode**; note
+  `cinna exec ls -la .`
+- **Steps:**
+  ```bash
+  cinna exec sh -c 'echo x > trail. ; echo x > "a:b"; echo x > t.txt; ln -s t.txt link'
+  cinna sync push
+  cinna sync status
+  cinna doctor --dry-run
+  cinna sync sessions --json
+  cinna exec ls -la .
+  ```
+  Then keep a synced file open in Word, change it in the container, push, close Word and
+  push again.
+- **Expected:** `status` and `doctor` name `trail.`, `link` and `a:b`, each with a reason;
+  the JSON has them in `only_in_container` and `problems`; the container still has all
+  four files under their names. The open file is named after the first push and has the
+  new content after the second. On macOS and Linux everything syncs and nothing is listed.
+- **Watch for:** `trail.` renamed to `trail` in the container; a `successfulCycles` that
+  keeps growing while nothing changes (`mutagen sync list --long`); "settled" with no word
+  about the open file.
+
+### 24. Scripts and line ends from Windows
+
+- **Steps:** create `run.sh` on Windows, once with LF and once with CRLF; push;
+  `cinna exec sh run.sh`; `cinna exec ./run.sh`.
+- **Expected:** with LF the first works and the second is refused (no executable bit).
+  With CRLF the output has a `\r`. Sync changes neither file.
+
 ## Cross-cutting invariants (must hold across all scenarios)
 
 - **No silent clobber / no silent loss** — a two-sided edit always parks a conflict;

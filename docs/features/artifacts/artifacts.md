@@ -87,6 +87,10 @@ artifact outlives the folder, the agent and the session it came from.
   name every path left out, the CLI's and the server's together.
 - **Refuse what core would refuse, before uploading** — over the file count,
   per-file size or total size the server advertises, the CLI stops locally.
+- **A download is all or nothing** — an archive with an absolute path, `..` or a symlink
+  is refused before any file is written. On Windows so is one with a drive (`D:x`) or a
+  name Windows cannot store, such as `a:b` or `notes.`: the files would arrive under other
+  names.
 - **Republish keeps the title** — on a republish only the flags the user passes
   change (`--title`, `--description`, `--entry`, `--note`).
 - **A remembered artifact that was deleted** — the CLI says so and publishes a

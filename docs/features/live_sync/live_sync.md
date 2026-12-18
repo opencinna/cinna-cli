@@ -72,7 +72,8 @@ authenticate the tunnel and auto-wake a suspended environment.
 2. Save a file → Mutagen mirrors it into the container → `cinna exec …` runs the new
    version. No explicit push.
 3. `cinna sync status` (read-only, safe alongside a live `cinna dev`) shows the
-   session state, pending counts each direction, conflict count, and any last error.
+   session state, pending counts each direction, conflict count, any last error, and
+   each path Mutagen could not read or write on either side, with its reason.
 
 ### Idle sessions
 
@@ -221,6 +222,35 @@ authenticate the tunnel and auto-wake a suspended environment.
   `ls` / `get` / `put` say "needs a newer server", and the size guard is skipped with
   a warning. A container with an older core needs `cinna agent rebuild-env`, which the
   warning names. `sync scope` works with both.
+- **What this computer cannot hold stays in the container.** On macOS and Linux that is
+  nothing. On Windows, it is a name that ends in a dot or space, and, without Windows
+  developer mode, every symlink. Both are
+  ignored by Mutagen on both sides, so nothing is renamed or deleted in the container,
+  also for names created later. Without the rule Windows drops the last character and
+  Mutagen carries that over as a rename, and a symlink that cannot be created makes
+  Mutagen retry without end.
+  - The container is asked for such paths when a session is created or resumed and on
+    `sync push` / `pull`. `sync status` and `doctor` show the last answer.
+  - Switching developer mode on or off replaces the session, as a scope change does.
+    An administrator's right to create symlinks does not count, because the daemon may
+    run without it.
+  - A file in the container that is replaced by a symlink is no longer synced.
+- **What could not be read or written is said, on every system.** `sync status` and
+  `doctor` list each path with its side and the reason; `sync sessions --json` has them in
+  `problems`. `push`, `pull` and `exec` warn.
+- **A file that is open in a program (Windows) can keep its old content here.** Commands
+  warn, and `sync status` names the file. Closing it is not enough: the container's
+  version arrives with the next sync command.
+- **Names that differ only in case** (`Read.txt` and `read.txt`) are one file on Windows
+  and on most Macs. One of them arrives, the other is reported, and both stay in the
+  container.
+- **The executable bit travels between macOS or Linux and the container. Windows has
+  none.** A script created there arrives without it, and renaming an executable script
+  there removes it. Editing one keeps it. Use `sh run.sh`, not `./run.sh`.
+- **Line ends are never changed.** A `.sh` file saved with CRLF, as Windows editors and git
+  for Windows may do, fails in the container.
+- **Nothing starts sync after a restart of the computer.** The next command that syncs
+  resumes the session and carries over the edits made meanwhile.
 - **Known limit: local changes to ignored files keep a session open on a Mac.**
   Mutagen's macOS watcher starts a small sync cycle for every file event, ignored or
   not. Changes to ignored files in the container cause no traffic.
@@ -281,8 +311,8 @@ authenticate the tunnel and auto-wake a suspended environment.
 cinna sync <verb> ──► sync_session.py ──► mutagen CLI ──► Mutagen daemon (shared)
                                                               │ MUTAGEN_SSH_PATH
                                                               ▼
-                                                   ~/.cinna/mutagen-ssh/ssh (wrapper)
-                                                              │ exec
+                                                   ~/.cinna/mutagen-ssh/ssh (symlink;
+                                                              │   Windows: a copy, ssh.exe)
                                                               ▼
                                                        cinna-sync-ssh shim
                                                               │ WebSocket (JWT)
@@ -301,7 +331,7 @@ cinna sync <verb> ──► sync_session.py ──► mutagen CLI ──► Muta
   mirrors into, so a synced edit is immediately executable; local-wins conflict
   resolution also deletes remote losers through `cinna exec rm`.
 - **Doctor** — `cinna doctor` reconciles the registry against the Mutagen daemon and
-  terminates stalled/orphaned `cinna-*` sessions; it also replaces sessions that lack
+  terminates stalled/orphaned `cinna-*` sessions; it lists paths that do not sync, and replaces sessions that lack
   the never-synced list.
 - **Account workspace** — every `cinna sync` subcommand takes `--agent <ref>` to
   target a synced child from the account root, like `cinna exec --agent`.

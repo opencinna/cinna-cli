@@ -27,10 +27,43 @@ Your Editor / Claude Code
 
 - **Python 3.10+**
 - **[Mutagen](https://mutagen.io)** (version pinned by the platform — `cinna setup` checks and prompts to install; set `CINNA_MUTAGEN_BIN=/abs/path/mutagen` to use a specific binary instead of the one on PATH)
+- **macOS, Linux, or Windows 11 x64** (natively, without WSL; see [Windows](#windows))
 
 ### Cinna Desktop
 
 [Cinna Desktop](https://github.com/opencinna/cinna-desktop) installs its **own pinned copy** of cinna-cli (with `uv` and Mutagen alongside, inside its data folder) and drives it as a child process to create and keep alive an account workspace under `<AgentsHome>/Cloud/<host>/` right after you sign in — no `cinna login`, no token to paste. That private copy is not on your `PATH` unless you opt in from the desktop's settings; installing cinna-cli yourself (`uv tool install cinna-cli`) for terminal use is fine and both operate on the same workspace. The version the platform pins is reported by `cinna account status` / `cinna doctor`.
+
+### Windows
+
+Live sync, `cinna exec` and the other commands run natively on Windows 11 x64.
+
+**Install**
+
+1. Install cinna-cli with Python 3.13: `uv tool install --python 3.13 cinna-cli`. A newer Python can lack a ready-made package for `pywin32`, which the install needs.
+2. Download the `windows_amd64` zip of the pinned Mutagen version from its [releases](https://github.com/mutagen-io/mutagen/releases) and unpack it into a folder of its own. `mutagen-agents.tar.gz` has to stay next to `mutagen.exe`.
+3. Add that folder to PATH, or set `CINNA_MUTAGEN_BIN` to the full path of `mutagen.exe`.
+
+**Upgrade**
+
+Windows does not replace files that are in use, and an upgrade that stops halfway leaves a broken install. So first stop every cinna process:
+
+1. Close `cinna dev` and the programs that use the MCP server (Claude Code, opencode).
+2. Stop the sync tunnels with `mutagen daemon stop`, and wait a few seconds. The sync history is kept.
+3. Install the new version. If an install did break, do the same and install again.
+
+**What is different**
+
+- **Scripts:** Windows has no executable bit. A script created there arrives in the container without it, and renaming an executable script on Windows removes it. Run scripts as `sh run.sh` or `python main.py`, not `./run.sh`, and save `.sh` files with LF line ends.
+- **Names and links:** container files whose name ends in a dot or a space stay in the container. Symlinks do too, unless Windows developer mode is on. `cinna sync status` and `cinna doctor` list both.
+- **Open files:** while a program such as Word has a file open, the container's version of it may not be written. `cinna sync status` says so; close the file and sync again.
+- **Tokens:** Windows has no `0600`. Your user profile folder keeps other users away from `~/.cinna`. Keep your workspaces inside the profile folder too, because the `.cinna/` folder in each one holds a token.
+- **Shell completion** works in Git Bash, not in PowerShell.
+
+Not tested: Windows on ARM, Windows with developer mode on, installs with pip or pipx, the repairs of `cinna doctor`, and paths over 260 characters.
+
+### After a restart
+
+On every system, sync does not start by itself after the computer restarts. The next `cinna exec`, `cinna sync push` or `cinna dev` resumes it and sends what changed meanwhile.
 
 ## Getting Started
 
@@ -641,7 +674,7 @@ cinna redev    # remote wins the initial conflicts, then a normal dev session
 
 Inspect and drive the sync session. `status` / `conflicts` are read-only views (safe alongside a live `cinna dev`); `push` / `pull` / `resolve` are for scripted (headless) builders who aren't running the TUI. All accept `--agent <ref>` to target a synced child workspace from the account root.
 
-- `status` — state, pending changes, conflict count. Warns loudly when conflicts mean your edits aren't fully live.
+- `status` — state, pending changes, conflict count. Warns loudly when conflicts mean your edits aren't fully live, and lists every path that could not be read or written, on either side, with the reason.
 - `conflicts [--diff]` — list conflicted paths (sourced from the Mutagen daemon, so it agrees with `status`; two-way-safe writes no `.conflict.*` files on disk). `--diff` compares both copies of each path — size, sha256, a unified diff (remote → local) for text, and "identical content" / "only one copy exists" when the facts say so — reading the remote side in one `cinna exec`, and still showing the local side if the environment cannot answer.
 - `push [--force]` — ensure a session, then flush and block until settled. `--force` resolves any parked conflicts in favor of **local** first ("my local is the truth"). The session persists in the daemon so later edits keep syncing. A flush that ends with conflicts never prints "Sync settled": it warns with the count and points at `conflicts --diff`. (`cinna agent sync` already started the session on the fresh clone, so edits made after attaching don't come back as conflicts.)
 - `pull [--force]` — the mirror; `--force` resolves in favor of **remote** (e.g. after the backend regenerates managed files).
@@ -705,6 +738,8 @@ cinna doctor --dry-run    # report problems only; change nothing
 cinna doctor --yes        # accept every step, except removing local credentials/ copies
 ```
 
+It also lists **paths that do not sync** (a file a program has open, a name Windows cannot store) with the reason. Those have no automatic fix.
+
 `doctor` first prints the live `cinna-*` session inventory — each session tagged with the **agent** and **folder** it serves — so you can see what's running before deciding anything. Findings it can't fix itself (standalone expired tokens) are listed under **No automatic fix — manual action needed** and never touched.
 
 The repair then runs as three ordered, independently-confirmed steps, each defaulting to **Yes**:
@@ -725,7 +760,7 @@ Scan the current directory for every cinna workspace (directories containing `.c
 
 ### `cinna completion [SHELL] [--install]`
 
-Output or install shell completion for bash, zsh, or fish.
+Output or install shell completion for bash, zsh, or fish. PowerShell is not supported.
 
 ## Workspace Structure
 
@@ -795,10 +830,18 @@ Up to 0.8.0 the list was not applied. The next `cinna dev`, `cinna sync push` / 
 ```bash
 git clone https://github.com/opencinna/cinna-cli.git
 cd cinna-cli
-uv venv && uv pip install -e ".[dev]"
-uv run pytest -v
+uv sync --extra dev                              # on Windows: add --python 3.13
+.venv/bin/python scripts/run_tests.py            # the whole suite, in parallel parts
+uv run pytest tests/test_sync.py                 # a single file
 uv run ruff check src/
 ```
+
+On Windows the Python is `.venv\Scripts\python`.
+
+- cinna-cli has to work on macOS, Linux and Windows. Read [One CLI for macOS, Linux and Windows](docs/development/cross_platform.md) before you add code that touches files, paths, processes or text: it has the rules, the helper functions, and how to test without a Windows computer.
+- The real-Mutagen tests need `mutagen` on PATH and are skipped without it.
+- The suite on Linux, in a container: see the first lines of `scripts/linux-tests.Dockerfile`.
+- Architecture and feature documentation: [docs/README.md](docs/README.md).
 
 ## License
 

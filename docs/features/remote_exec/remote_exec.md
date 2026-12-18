@@ -12,10 +12,10 @@ drops cleanly into scripts and CI-style checks.
 ## Mental model — the command runs *over there*
 
 - **Local files vs. remote process.** Your edits live on disk locally and are
-  mirrored into the container by the live-sync (Mutagen) loop. `cinna exec` does
-  **not** ship code — it only runs a command against whatever the container
-  currently holds. So the usual loop is: edit a file → let live-sync mirror it →
-  `cinna exec` to run it. If a change hasn't synced yet, exec runs the old copy.
+  mirrored into the container by live sync (Mutagen). When this computer has a sync
+  session for the agent, `cinna exec` finishes a sync first, so the command runs the
+  code you just saved. Without a session, or with `--no-sync`, it runs what the
+  container has.
 - **Remote working directory.** Commands start in the synced workspace
   (`/app/workspace`), <!-- nocheck: container path --> the directory schedules
   run in, so a path reads the way it does locally under `workspace/`, e.g.
@@ -77,6 +77,11 @@ drops cleanly into scripts and CI-style checks.
   enforcement.
 - **`--agent` must be already synced.** Exec never syncs or creates a workspace;
   it only targets an existing one. An unknown reference is a fail-loud error.
+- **The container's rules apply, not your computer's.** Paths in the command use `/`,
+  also from Windows. A script made on Windows has no executable bit: run
+  `cinna exec sh run.sh`, not `cinna exec ./run.sh`.
+- **Output and arguments are UTF-8 on every system**, also when Windows output goes to a
+  pipe or a file.
 - **No interactive stdin.** Commands that block on input will hang until the
   timeout; use non-interactive forms (`bash -c`, `python -c`, flags that disable
   prompts).
@@ -112,14 +117,14 @@ cinna exec [--agent X] -- <cmd…>
         exit code      ◄──────── done / interrupted / error ──── in agent container
 ```
 
-The command runs against whatever live-sync has mirrored into the container;
-exec itself moves no files.
+Before that, `exec_cmd` syncs when there is a session; the exec request itself moves
+no files.
 
 ## Integration points
 
 - **Live Sync** ([../live_sync/live_sync.md](../live_sync/live_sync.md))
-  — Mutagen mirrors local edits into the container; exec runs against that
-  mirrored state. The edit → sync → `cinna exec` loop is the core dev cycle, and
+  — Mutagen mirrors local edits into the container; exec waits for that sync and
+  warns about files that could not be written on this computer. The edit → sync → `cinna exec` loop is the core dev cycle, and
   `cinna dev`'s conflict resolution uses `cinna exec rm` to delete the losing
   side of a remote conflict.
 - **Account workspace** ([../account_workspace/account_workspace.md](../account_workspace/account_workspace.md))

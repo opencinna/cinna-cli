@@ -58,7 +58,9 @@
   --remove-user` falls back to it when a grant carries no email.
 - `src/cinna/artifacts.py:parse_expiry()` — `12h` / `7d` / `2w` / `never`.
 - `src/cinna/artifacts.py:extract_archive()` — refuses absolute paths, `..`,
-  symlink entries and anything resolving outside the destination; every entry is
+  symlink entries and anything resolving outside the destination, and on Windows drives
+  and names that cannot be stored (`src/cinna/platform_compat.py:leaves_folder()`,
+  `storable()`; `tests/test_not_syncing.py:test_fetch_and_artifact_download`); every entry is
   checked before the first is written, so a refusal leaves nothing behind.
 
 ## Config & registry

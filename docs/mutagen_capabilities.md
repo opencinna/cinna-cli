@@ -2,7 +2,9 @@
 
 > A reference of every Mutagen behavior cinna-cli currently depends on, with the exact commands to re-verify each one. The goal: when we bump Mutagen, run through this doc top to bottom and confirm nothing regressed.
 
-**Currently pinned version:** Mutagen `0.18.1` (verified May 2026 against `mutagen version` on macOS arm64).
+**Currently pinned version:** Mutagen `0.18.1` (verified on macOS arm64; what is marked Windows, on Windows 11 x64).
+
+The reproduction commands are written for a POSIX shell. On Windows, run `tests/test_sync_session_real_mutagen.py` and `tests/test_sync_lifecycle_real_mutagen.py`, which cover most of this with a real Mutagen.
 
 All claims below were reproduced locally against that version. The reproduction commands assume the `mutagen` daemon is running (`mutagen daemon start`). They use temp dirs `/tmp/c-a` and `/tmp/c-b` as alpha/beta — clean them up between tests.
 
@@ -28,6 +30,8 @@ mutagen sync terminate cap-test
 - `successfulCycles` — int counter (only emitted after first non-zero cycle)
 - `paused` — bool
 - `conflicts` — array, see §6
+
+Each side also carries `scanProblems` and `transitionProblems` when there are any: arrays of `{path, error}` for what could not be read and written. Mutagen lists the first ten and counts the rest in `excludedScanProblems` / `excludedTransitionProblems`. They are read by `src/cinna/sync_session.py:problems()`.
 - `lastError` — string (optional)
 
 **Where we read it:** `src/cinna/sync_session.py:_list_sessions`, `_to_status`; `src/cinna/sync_tui.py:_parse_monitor_payload`.
@@ -94,7 +98,7 @@ rm -rf /tmp/c-a /tmp/c-b
 
 **What we rely on:** ignores are fixed at `mutagen sync create` time, from `--ignore` flags. `mutagen sync create` does **not** read a `mutagen.yml` from the working directory or the sync root (only the global `~/.mutagen.yml`, or a file named with `--configuration-file`). cinna-cli up to 0.8.0 wrote one and relied on it, so its list was never applied.
 
-**Currently passed** (`src/cinna/sync_scope.py:Scope.patterns`): the on-request and held-back paths, VCS folders, then `NEVER_SYNC` (`/credentials/`, `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/`, `.DS_Store`), plus `--ignore-vcs`, `--sync-mode=two-way-safe`, `--max-staging-file-size` and a label. Everything else is Mutagen's default.
+**Currently passed** (`src/cinna/sync_scope.py:Scope.patterns`): the on-request and held-back paths, VCS folders, then on Windows `*.` and `* ` (see §5a), then `NEVER_SYNC` (`/credentials/`, `__pycache__/`, `node_modules/`, `.venv/`, `.cinna/`, `.mypy_cache/`, `.pytest_cache/`, `.DS_Store`), plus `--ignore-vcs`, `--sync-mode=two-way-safe`, on Windows without developer mode `--symlink-mode=ignore`, `--max-staging-file-size` and a label. Everything else is Mutagen's default.
 
 **Pattern rules:** a leading `/` anchors to the sync root, a trailing `/` matches directories only (not a symlink to one), and a bare name matches at any depth.
 
@@ -111,6 +115,22 @@ rm -rf /tmp/c-a /tmp/c-b
 - `sync flush` on a paused session exits 1 ("session is paused"); with open conflicts it exits 0.
 
 **Reproduce:** `uv run pytest tests/test_sync_session_real_mutagen.py tests/test_sync_lifecycle_real_mutagen.py`.
+
+### 5a. Names, links and files that one side cannot hold
+
+**Verified on 0.18.1 with a Windows client and a Linux container:**
+- **A name that ends in a dot or space is renamed, without a problem being reported.** Windows drops the last character, and Mutagen carries that back as a rename: `trail.` becomes `trail` in the container too. Ignoring `*.` and `* ` prevents it, also for names created later.
+- **A relative symlink that cannot be created ends in a loop**: "A required privilege is not held by the client", and 4 to 5 sync cycles per second as long as the link exists. With `--symlink-mode=ignore` there is no loop, and links on either side stay untouched.
+- A name with `:` or `?` is not created, is reported in `transitionProblems`, stays in the container and causes no loop.
+- Of two names that differ only in case, one arrives. The other is reported, and both stay in the container.
+- A file that a program has open without sharing is not written ("unable to swap file … Access is denied"), and is in `transitionProblems`. Closing it starts no new cycle; the next flush writes it.
+- A new file made on Windows arrives with mode `600`. Editing an executable file there keeps the bit, renaming it removes it.
+
+**On every system:**
+- A symlink with an absolute target is not synced ("target is absolute").
+- Between macOS or Linux and the container the executable bit is carried over, other mode bits are not.
+
+**Where we use it:** `platform_compat.CHANGED_NAMES`, `platform_compat.symlinks_allowed()`, `sync_session._create_session()`, `sync_session.problems()`.
 
 **Available sync modes** (`mutagen sync create --help`):
 - `two-way-safe` (cinna default) — both sides authoritative, conflicts halt
@@ -216,11 +236,13 @@ mutagen sync list --template '{{json .}}' cap-conflict | python3 -c 'import json
 
 ## 9. The SSH-shim contract
 
-**What we rely on:** mutagen invokes its SSH transport via the binary named `ssh` found in `$MUTAGEN_SSH_PATH`. `MUTAGEN_SSH_PATH` is a **directory** (not a binary path); mutagen searches it for an executable literally named `ssh`. The daemon captures its environment at startup, so any change to `MUTAGEN_SSH_PATH` requires restarting `mutagen daemon`.
+**What we rely on:** mutagen invokes its SSH transport via the binary named `ssh` found in `$MUTAGEN_SSH_PATH`. `MUTAGEN_SSH_PATH` is a **directory** (not a binary path); mutagen searches it for an executable literally named `ssh`, or `ssh.exe` on Windows, where a script or a `.cmd` is not found. The daemon captures its environment at startup, so any change to `MUTAGEN_SSH_PATH` requires restarting `mutagen daemon`.
 
 The remote URL must use OpenSSH-style `user@host:/path`, not `ssh://`. Mutagen's URL parser distinguishes the two and treats `ssh://` as a different transport.
 
-**Where we use it:** `src/cinna/sync_session.py:_ensure_ssh_shim_dir`, `_mutagen_env`, `_restart_daemon`, and the failure marker constants `_STALE_DAEMON_MARKERS` that trigger an automatic daemon restart on `sync create`.
+On Windows, `mutagen-agents.tar.gz` has to stay next to `mutagen.exe`. The daemon keeps the launcher it started running for as long as the tunnel is open, and Windows replaces no running program.
+
+**Where we use it:** `src/cinna/sync_session.py:_ensure_ssh_shim_dir`, `src/cinna/platform_compat.py:install_ssh_launcher`, `_mutagen_env`, `_restart_daemon`, and the failure marker constants `_STALE_DAEMON_MARKERS` that trigger an automatic daemon restart on `sync create`.
 
 ---
 

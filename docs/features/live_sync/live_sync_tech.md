@@ -10,6 +10,11 @@ logic lives in `src/cinna/`, tests in `tests/`.
   resolution, the SSH-shim directory materializer, and daemon env construction.
 - `src/cinna/sync_ssh_shim.py` — `cinna-sync-ssh`, the SSH-style transport shim that
   bridges Mutagen to the platform `/sync-stream` WebSocket.
+- `src/cinna/platform_compat.py` — everything that differs between Windows and POSIX,
+  and the only module that checks the OS: file locks (`fcntl.flock` / `LockFileEx`),
+  the `ssh` launcher, detached children, names and symlinks Windows cannot hold,
+  archive path checks, deleting read-only files. Import-light for the shim. Rules and
+  reasons: `docs/development/cross_platform.md`.
 - `src/cinna/sync_scope.py` — the classes, the manifest's `sync` section, the pattern
   list, `Matcher` (Mutagen's ignore rules in Python) and the size guard.
 - `src/cinna/sync_state.py` — per-agent lock, the `cinna dev` marker, `last_sync_at`.
@@ -41,7 +46,8 @@ logic lives in `src/cinna/`, tests in `tests/`.
   `tests/test_sync_lifecycle_real_mutagen.py` (pause, resume, scope changes, parallel
   commands and cleanup through the real shim and a real agent, with
   `tests/fake_core.py` as the platform), `tests/test_sync_scope.py`,
-  `tests/test_sync_files.py`, `tests/test_sync_overview.py`, `tests/test_sync_tui.py`.
+  `tests/test_sync_files.py`, `tests/test_not_syncing.py`,
+  `tests/test_platform_compat.py`, `tests/test_sync_overview.py`, `tests/test_sync_tui.py`.
 
 ## Command surface
 
@@ -142,6 +148,19 @@ child via `--agent`).
 - `run_foreground(config, workspace_root)` — attaches `src/cinna/sync_tui.py:run_tui()`
   and terminates the session on exit so sync doesn't outlive the TUI.
 
+### What does not sync (`src/cinna/sync_session.py`, `src/cinna/sync_scope.py`)
+
+- `problems(session)` — Mutagen's `scanProblems` and `transitionProblems` of both sides as
+  rows (`side`, `kind`, `path`, `error`); the ones Mutagen only counts are one row with a
+  `count`. `describe_problem()` makes the sentence for `sync status` and `doctor`.
+- `check_unstorable(config, workspace_root)` — asks the container, in one exec of
+  `_UNSTORABLE_SCRIPT`, for names and symlinks this computer cannot hold, because Mutagen
+  does not list what it ignores. After a session is created or resumed and on
+  `sync push` / `pull`. It returns at once where everything can be stored, and a failure
+  never stops a sync.
+- `sync_scope.load_unstorable()` / `save_unstorable()` / `describe_unstorable()` — the last
+  answer, kept for `sync status`, `doctor` and `sync sessions`.
+
 ### Status mapping (`src/cinna/sync_session.py`)
 
 - `status()` / `_to_status()` — map Mutagen's JSON onto the `SyncStatus` dataclass.
@@ -198,6 +217,12 @@ child via `--agent`).
   `cinna-agent-<id>`.
 - `_ws_url(platform_url, agent_id)` — http→ws / https→wss; preserves a path prefix;
   builds `…/api/v1/cli/agents/<id>/sync-stream`.
+- `_StdinReader` — reads stdin with `os.read` in a thread on every system, because Windows
+  cannot connect a pipe to the event loop. Its queue is bounded, so a slow WebSocket still
+  slows Mutagen down. `platform_compat.plain_reads()` prepares the pipe.
+- `_use_saved_mutagen_path()` — sets `CINNA_MUTAGEN_BIN` from
+  `~/.cinna/mutagen-ssh/mutagen-path` <!-- nocheck --> when the daemon's own value is
+  missing or stale.
 - `_resolve_credentials(agent_id)` — **registry first** (`config.lookup_agent_registry`,
   re-read every call so token rotations take effect), env fallback **only** when no
   registry entry, gated by a `CINNA_AGENT_ID == argv agent_id` match to prevent
@@ -245,7 +270,15 @@ child via `--agent`).
   `src/cinna/config.py:upsert_agent_registry()` (`start`/`ensure_session` call it),
   read by `src/cinna/config.py:lookup_agent_registry()` from the shim. Holds
   `platform_url`, `cli_token`, `workspace_path`; `0600`.
-- `~/.cinna/mutagen-ssh/ssh` — the bash wrapper materialized by
+- `~/.cinna/agents.lock` (runtime state) — held while `agents.json` is read, changed
+  and written back, so that commands at the same time lose no entry. A damaged
+  `agents.json` is the error `registry_unreadable` and is never overwritten.
+- `.cinna/sync/unstorable.json` — what `sync_session.check_unstorable()` last found in
+  the container that this computer cannot hold.
+- `~/.cinna/mutagen-ssh/mutagen-path` — where `mutagen` is, for a shim whose daemon has
+  neither `CINNA_MUTAGEN_BIN` nor the user's PATH.
+- `~/.cinna/mutagen-ssh/ssh` — a symlink to the installed `cinna-sync-ssh` (on Windows a
+  copy, `ssh.exe`; a running one is replaced by a later command), made by
   `src/cinna/sync_session.py:_ensure_ssh_shim_dir()`; `MUTAGEN_SSH_PATH` (set in
   `_mutagen_env()`) points at that **directory** (Mutagen searches it for an exe named
   `ssh`), not the binary.
@@ -329,7 +362,7 @@ child via `--agent`).
   `test_resolve_credentials_unknown_agent_exits`.)
 - **`MUTAGEN_SSH_PATH` is a directory, not a binary.** Pointing it at the shim exe
   yields "unable to identify 'ssh' command"; `_ensure_ssh_shim_dir` materializes a dir
-  holding an `ssh` wrapper. (`test_mutagen_env_points_at_shim_dir_not_file`.)
+  holding an `ssh` launcher. (`test_mutagen_env_points_at_shim_dir_not_file`.)
 - **Conflicts come from daemon JSON, not disk.** `two-way-safe` writes no
   `.conflict.*` files, so `cinna sync conflicts` must source from `conflicts[]` to
   match the status count. (`test_daemon_conflict_paths_sources_from_json`.)
@@ -340,7 +373,23 @@ child via `--agent`).
   (`test_ensure_minor_mismatch_blocks_non_interactive`,
   `test_ensure_patch_mismatch_allowed`.)
 - **Initial-clone extraction is hardened.** `src/cinna/sync.py` rejects path traversal,
-  symlinks, and files over 100 MB. (`tests/test_sync.py`.)
+  symlinks, and files over 100 MB, and on Windows drives (`D:x`), backslashes and names
+  that cannot be stored. (`tests/test_sync.py`, `tests/test_not_syncing.py`.)
+- **Ignore rules for this computer stay out of `exclude=`.** `Scope.excludes()` drops
+  `platform_compat.CHANGED_NAMES`; the extraction skips those names.
+  (`tests/test_not_syncing.py:test_the_scope_ignores_changed_names_and_does_not_tell_the_server`.)
+- **Symlinks must not reach Mutagen where they cannot be created**, or it retries 4 to 5
+  times a second without end. `_create_session()` passes `--symlink-mode=ignore`, and
+  `Scope.digest` includes the right, so a change of developer mode replaces the session.
+  (`tests/test_sync_lifecycle_real_mutagen.py:test_symlinks_stay_in_the_container_when_they_cannot_be_created`,
+  `test_a_changed_symlink_right_replaces_the_session`.)
+- **The launcher is replaced in one step, and never written through.** The daemon may start
+  it at any moment, and on macOS and Linux it is a link to the installed
+  `cinna-sync-ssh`: writing into it would overwrite the install. A running `ssh.exe` can
+  be neither overwritten nor renamed, so the old copy stays until a later command.
+  (`tests/test_platform_compat.py`; `scripts/check_upgrade.py` covers upgrades.)
+- **`sync sessions --json` is additive.** `problems` (`side`, `kind`, `path`, `error`, and
+  `count` for those Mutagen does not list) and `only_in_container` (`path`, `reason`).
 - **The session starts on the fresh clone.** `src/cinna/account.py:_establish_sync_session()`
   runs `ensure_session` + `flush` at the end of `run_agent_sync()`, before any edit,
   so Mutagen has a common ancestor; without it `two-way-safe` treats every file

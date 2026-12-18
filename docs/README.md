@@ -191,8 +191,9 @@ An open protocol for connecting AI tools to external data/capabilities. The CLI 
 |----------|-----------|
 | Remote env is the only runtime | Eliminates Docker dependency on dev machines; dev == prod by construction. |
 | Mutagen over WebSocket tunnel | Battle-tested bidirectional sync; the WS hop lets the platform authn + auto-activate the env. |
-| `cinna-sync-ssh` as a separate binary | Mutagen expects an SSH-style transport. A tiny shim translates `ssh user@host cmd` into a WebSocket call. Installed as a console script alongside `cinna`. Mutagen's `MUTAGEN_SSH_PATH` env var is a **directory search path** (not a binary pointer), so the CLI materializes `~/.cinna/mutagen-ssh/ssh` as a wrapper and points Mutagen at that directory. |
-| Global agent registry at `~/.cinna/agents.json` | One Mutagen daemon serves every agent the user has synced, and its env is captured once at daemon start. The shim reads this per-user registry (keyed by the argv `agent_id`) on every SSH invocation to resolve the right CLI token / platform URL — so two or more agents can live-sync concurrently. 0600 perms, holds JWTs. |
+| `cinna-sync-ssh` as a separate binary | Mutagen expects an SSH-style transport. A tiny shim translates `ssh user@host cmd` into a WebSocket call. Installed as a console script alongside `cinna`. Mutagen's `MUTAGEN_SSH_PATH` env var is a **directory search path** (not a binary pointer), so the CLI makes `~/.cinna/mutagen-ssh/ssh` a symlink to the shim (on Windows a copy, `ssh.exe`) and points Mutagen at that directory. |
+| Global agent registry at `~/.cinna/agents.json` | One Mutagen daemon serves every agent the user has synced, and its env is captured once at daemon start. The shim reads this per-user registry (keyed by the argv `agent_id`) on every SSH invocation to resolve the right CLI token / platform URL — so two or more agents can live-sync concurrently. 0600 perms, holds JWTs. Changed under a lock between processes; a damaged file is an error, never an empty registry. |
+| One module for OS differences | `platform_compat.py` holds every difference between Windows and POSIX (locks, launcher, names, deleting, texts). Other modules ask it and do not check the OS, so most of the code that runs on Windows is also tested on a Mac. See [One CLI for macOS, Linux and Windows](development/cross_platform.md). |
 | Platform pins Mutagen version | Mutagen's wire protocol evolves; `GET /sync-runtime` lets the CLI refuse to start with a mismatched version. |
 | `cinna exec` uses SSE through the platform | Same auth channel as the rest of the API; streams back via parsed `data:` events. |
 | No backwards compatibility | Push/pull/rebuild/credentials flows are deleted, not deprecated. Users rerun bootstrap. |
@@ -218,6 +219,7 @@ main.py  (CLI commands — Click)
   ├── client.py          — PlatformClient: HTTP + SSE stream_exec
   ├── mutagen_runtime.py — detect/install Mutagen; gate on version match; `CINNA_MUTAGEN_BIN` override
   ├── cli_version.py     — installed vs platform-pinned cinna-cli version
+  ├── platform_compat.py — what differs between Windows and POSIX; the only OS checks
   ├── sync_session.py    — wrap the `mutagen` CLI (start/stop/status/conflicts)
   ├── sync_tui.py        — live Textual TUI shown by `cinna dev` (Sync/Details/Conflicts tabs)
   ├── sync_ssh_shim.py   — `cinna-sync-ssh` entry point (WebSocket transport)
@@ -227,7 +229,7 @@ main.py  (CLI commands — Click)
   ├── messages_send.py   — the proxy's messages_send: file checks, CLI draft route
   ├── capabilities.py    — `cinna capabilities search`: agent route or api-proxy, enable hints
   ├── console.py         — Rich helpers + the `--json` / `--no-input` switches (prompt/confirm wrappers, JSON lines)
-  ├── logging.py         — cinna.log (rotating file handler)
+  ├── logging.py         — cinna.log (rotated at 5 MB; several processes may write it)
   └── errors.py          — exception hierarchy; `CinnaExit` = stable exit code + machine code
 ```
 
@@ -276,8 +278,11 @@ Per-user global state (one copy, shared across every agent workspace):
 ~/.cinna/
   agents.json                   (agent_id → {platform_url, cli_token, workspace_path,
                                  git?:{clone_path, subdir, repo_url, ref, …}}; 0600)
+  agents.lock                   (held while agents.json is read, changed and written)
   mutagen-ssh/
-    ssh                         (bash wrapper — execs cinna-sync-ssh; 0755)
+    ssh                         (symlink to cinna-sync-ssh; Windows: ssh.exe, a copy)
+    mutagen-path                (where `mutagen` is, for the shim)
+  sync/                         (per agent: lock, `cinna dev` marker, last sync)
 ```
 
 ---
@@ -296,7 +301,7 @@ authoring convention.
 | **Account workspace** | `cinna account` (setup, set-token, agents, status, refresh-context, user-workspace, credentials — `list` shows each credential's slot and a *Shared with you* section, `--owned/--shared`, `--json`; `not_owner` on a shared row); desktop-managed workspaces | [business](features/account_workspace/account_workspace.md) · [tech](features/account_workspace/account_workspace_tech.md) · [acceptance](features/account_workspace/account_workspace_acceptance.md) |
 | **Agent management** | `cinna agent` (sync — which also starts the sync session, unsync, create, restart-env, rebuild-env — which waits for the health check, show — with each credential's slot, prompts pull / diff / push, model show / set — the model per mode, merged client-side and applied by a rebuild, status) | [business](features/agent_management/agent_management.md) · [tech](features/agent_management/agent_management_tech.md) · [acceptance](features/agent_management/agent_management_acceptance.md) |
 | **Agent schedules** | `cinna agent schedule` (list, generate, create, update, run, logs, delete) | [business](features/agent_schedules/agent_schedules.md) · [tech](features/agent_schedules/agent_schedules_tech.md) · [acceptance](features/agent_schedules/agent_schedules_acceptance.md) |
-| **Live sync** | `cinna sync` (status, conflicts `[--diff]`, push, pull, resolve, ls, get, put, scope, sessions, stop) + Mutagen transport; idle pause, sync scope, size guard; the session is started by `cinna agent sync` so the first push has a baseline | [business](features/live_sync/live_sync.md) · [tech](features/live_sync/live_sync_tech.md) · [acceptance](features/live_sync/live_sync_acceptance.md) |
+| **Live sync** | `cinna sync` (status, conflicts `[--diff]`, push, pull, resolve, ls, get, put, scope, sessions, stop) + Mutagen transport; idle pause, sync scope, size guard, what a system cannot store; the session is started by `cinna agent sync` so the first push has a baseline | [business](features/live_sync/live_sync.md) · [tech](features/live_sync/live_sync_tech.md) · [acceptance](features/live_sync/live_sync_acceptance.md) |
 | **Remote exec** | `cinna exec` | [business](features/remote_exec/remote_exec.md) · [tech](features/remote_exec/remote_exec_tech.md) · [acceptance](features/remote_exec/remote_exec_acceptance.md) |
 | **Remote chat** | `cinna chat` (incl. `--attach` / `--show` to recover or read an existing session; poll failures retried within `--timeout`) · `cinna agent scenarios list / run` (replay `docs/test_scenarios/` Say rows, one session per row) | <!-- nocheck: agent-workspace path --> [business](features/remote_chat/remote_chat.md) · [tech](features/remote_chat/remote_chat_tech.md) · [acceptance](features/remote_chat/remote_chat_acceptance.md) |
 | **Agent API** | `cinna agent-api` (enable, refresh, spec, call, access list/issue/revoke/scopes; consumer side: connections [spec, scopes], request file/list) · `connect agent-api --scopes` · `cinna api` · `cinna connect agent-api` | [business](features/agent_api/agent_api.md) · [tech](features/agent_api/agent_api_tech.md) · [acceptance](features/agent_api/agent_api_acceptance.md) |
@@ -430,11 +435,10 @@ plus `backend/app/api/routes/cli.py` (`CliGitCoordinates` / `_git_auth_hint`),
 ```
 local Mutagen daemon
      ↓ MUTAGEN_SSH_PATH=~/.cinna/mutagen-ssh   (directory search path)
-     ↓ finds + execs the `ssh` wrapper inside that dir
+     ↓ finds + execs `ssh` inside that dir
      ↓ argv: "user@cinna-agent-<id> mutagen-agent <args…>"
      ↓
-~/.cinna/mutagen-ssh/ssh   (bash wrapper)
-     ↓ exec cinna-sync-ssh "$@"
+~/.cinna/mutagen-ssh/ssh   (symlink; Windows: ssh.exe, a copy)
      ↓
 cinna-sync-ssh
      ↓ parse agent_id from argv host ("cinna-agent-<id>")
@@ -612,9 +616,10 @@ When a CLI token expires (or is revoked) the normal remedy is `cinna set-token <
 
 ### Input validation (CLI-side)
 
-- Workspace tarball extraction validates against path traversal (`../`), absolute paths, symlinks, oversized files (>100MB).
+- Workspace tarball extraction validates against path traversal (`../`), absolute paths, symlinks, oversized files (>100MB). On Windows also against drives (`D:x`), backslashes and names it cannot store.
 - `cinna-sync-ssh` parses the agent_id from argv (`user@cinna-agent-<uuid>`) and resolves the platform URL + CLI token from the `~/.cinna/agents.json` registry; the resolved URL — never the argv host — decides where the WebSocket connects.
-- `~/.cinna/agents.json` holds live CLI JWTs and is written with `0600`; `~/.cinna/` is a per-user directory.
+- `~/.cinna/agents.json` holds live CLI JWTs and is written with `0600`; `~/.cinna/` is a per-user directory. Windows has no such modes: there the user's profile folder is what keeps other users out.
+- Setup tokens and the CLI token never reach `cinna.log`, and error texts mask the setup token or name only the server.
 - CLI token lives in `.cinna/config.json` (`.gitignore`d); `.cinna/` is gitignored by default.
 
 ---
@@ -658,11 +663,24 @@ Endpoints that were part of the old Docker-replica model (`build-context`, `work
 - `click.testing.CliRunner` for CLI tests
 - `tmp_path` fixture for filesystem operations
 
+- A real Mutagen daemon, the real shim and `tests/fake_core.py` as the platform, for sync
+
 ```bash
-uv run pytest -v
+uv sync --extra dev
+.venv/bin/python scripts/run_tests.py      # the whole suite, in parallel parts
+uv run pytest tests/test_sync.py           # a single file
 uv run ruff check src/
-uv run ruff format --check src/
 ```
+
+The suite runs on macOS, Linux and Windows. How to run it on each, and the rules for code
+that works on all three: [One CLI for macOS, Linux and Windows](development/cross_platform.md).
+
+| Script | What it does |
+|---|---|
+| `scripts/run_tests.py` | the suite in parallel parts, each with its own home and temporary folder |
+| `scripts/linux-tests.Dockerfile` | the suite in a Linux container, as a normal user |
+| `scripts/check_upgrade.py` | a sync session of an older version continues with this checkout, and back |
+| `scripts/check_docs_references.py` | file references in the documentation exist |
 
 ---
 
@@ -733,6 +751,13 @@ git push origin main && git push origin v0.1.5
 - **Multi-device presence UI**.
 - **Bundled Mutagen daemon** — stay with a user-installed daemon.
 - **Telemetry pipe** to the backend.
+
+---
+
+## Development Guides
+
+- [One CLI for macOS, Linux and Windows](development/cross_platform.md) — rules, helper
+  functions, tests and a review checklist for code that runs on every system.
 
 ---
 

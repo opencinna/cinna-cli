@@ -167,6 +167,8 @@ clears it (`cinna git unlink`). `workspace_path` stays the **agent dir** so
 - `_restore_deleted_tracked()` must run over the **whole cone**, not just the
   subdir — otherwise in-cone repo-root files stay phantom-deleted and block
   `git pull --rebase`. (`tests/test_git_versioning.py`)
+- git's output and the files in `.git/info/` are read and written as UTF-8
+  (`run_git()`, `_write_local_excludes()`); without that Windows uses its code page.
 - `core.fileMode false` — set on every (re-)link so x-bit-only diffs don't appear.
 - Registry **preserve sentinel** — any command re-upserting credentials
   (`src/cinna/sync_session.py:start()` / `ensure_session()`) must not drop a linked

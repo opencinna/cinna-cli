@@ -79,7 +79,8 @@ each with its own token, registry entry, and Mutagen session.
 1. On the platform, open **Settings → Local Development** and copy the account
    setup command (a `curl … /api/cli-setup/account/<token> | python3 -`).
 2. `cinna account setup <token-or-url>` exchanges the single-use account setup
-   token, then materializes the root: `.cinna/account.json` (0600), an empty
+   token, then materializes the root: `.cinna/account.json` (0600; Windows has no such
+   mode, see the guardrails), an empty
    `agents/`, the orchestrator `CLAUDE.md` + `.claude/settings.json`, the
    knowledge MCP wiring, and the `context/` package. The folder name defaults to
    the platform domain (e.g. `demo-core_opencinna_io`); `--dir` or the prompt
@@ -208,6 +209,12 @@ each with its own token, registry entry, and Mutagen session.
 
 - **Account token is account-scoped.** It works only on `/account/*`. Per-agent
   sync/exec always use the per-agent child token via the per-agent client.
+- **The token file is only as safe as its folder on Windows.** `0600` does nothing there.
+  Inside the user's profile folder other users cannot read it; elsewhere the rights of
+  that folder decide.
+- **The setup token is never logged or shown.** `cinna.log` names only the server, without
+  the server's answer to a good request (it holds the account token). A refusal is shown
+  and logged with the setup token masked.
 - **Single-use setup token is guarded before it's burned.** `cinna account setup`
   refuses an existing-workspace target *before* exchanging the token, so a doomed
   run never wastes the one-time token (exit 1, code `workspace_exists`).

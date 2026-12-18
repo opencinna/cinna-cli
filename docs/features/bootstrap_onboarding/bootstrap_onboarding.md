@@ -153,11 +153,24 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
    document) and say `uv tool install cinna-cli==<pin>` when behind; no pin
    means "unknown", not an error.
 
+### On Windows
+1. Windows 11 x64, without WSL. Install with `uv tool install --python 3.13 cinna-cli`:
+   a newer Python can lack a ready-made `pywin32`, which `mcp` needs.
+2. When Mutagen is missing or has the wrong version, `setup` names the zip of the pinned
+   version and says where to put it.
+3. Before an upgrade, stop every cinna process: `cinna dev`, the MCP server in Claude Code
+   or opencode, and the tunnels, with `mutagen daemon stop`. Files in use cannot be
+   replaced, and an upgrade that stops halfway breaks the install. Installing again
+   repairs it. `doctor` and `account status` say this next to the upgrade command.
+4. `disconnect` and `disconnect-all` go on past a file that a program has open, and name
+   it. `disconnect-all` cannot delete `cinna.log` while another cinna process writes it.
+
 ### Shell completion — `cinna completion`
 - `cinna completion --install` auto-detects the shell (or takes `bash|zsh|fish`)
   and appends the activation snippet to the rc file (idempotent — skips if already
   installed). `cinna completion <shell>` prints the raw script for piping; bare
-  `cinna completion` prints guidance instead of dumping the script.
+  `cinna completion` prints guidance instead of dumping the script. PowerShell is not
+  supported, and the command says so.
 
 ## Business rules / guardrails
 
@@ -180,7 +193,14 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
   another concern's state (e.g. a sync re-upsert preserves a linked agent's git
   block) — `cinna doctor` reconciles the drift.
 - **Tokens never reach git or world-readable files.** `.cinna/` is gitignored; the
-  registry is `0600`.
+  registry is `0600`. Windows has no such modes; there the user's profile folder keeps
+  other users out. `cinna.log` never gets a setup token or the CLI token, and an error
+  shows the server's name or its answer with the setup token masked.
+- **An unreadable registry is an error, never an empty one.** A damaged
+  `~/.cinna/agents.json` <!-- nocheck --> stops the command with `registry_unreadable` and
+  stays as it is, because writing it again would drop every other agent. `setup` checks
+  this before it uses the one-time token. Commands that run at the same time wait for each
+  other, so none loses another one's agent.
 - **Sync never outlives its process.** `setup` / `dev` / `redev` hold sync in the
   foreground; Ctrl-C terminates the session so the shared Mutagen daemon is left
   clean.

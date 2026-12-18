@@ -69,8 +69,8 @@ collide.
   token), found by `resolve_child_workspace()` which matches the reference
   against the child's `agent_id`, the directory slug, or the slugified
   `agent_name`.
-- No state is written by exec — it neither touches the registry
-  (`~/.cinna/agents.json`) <!-- nocheck: home path --> nor mutates config.
+- The exec request writes no state. The sync before it
+  (`src/cinna/sync_session.py:sync_before_run()`) may resume or replace the session.
 
 ## External contracts
 
@@ -80,7 +80,7 @@ collide.
   `{exec_id, tool_result_delta, done, interrupted, error}`. The canonical event
   table lives in the "Remote Exec" section of `docs/README.md`.
 - **Remote shell:** the platform executes `command` through `/bin/sh -c` in the
-  agent container (cwd = the container app root). The CLI therefore sends
+  agent container (cwd = the container app root), whatever system the CLI runs on. The CLI therefore sends
   `cd <--cwd> && exec <argv>` (`main.py:_remote_command`, `--cwd` defaulting to
   the workspace): `exec` keeps the command as the process the platform started,
   because an interrupt terminates that process only and would otherwise orphan
@@ -96,6 +96,10 @@ collide.
 - **`shlex.join`, never plain join** — the two-shell quoting fix; reverting it
   re-breaks any argument containing a space or `sh` metacharacter.
   (`tests/test_main.py:test_exec_command_requotes_args`)
+- **POSIX quoting on every system** — the remote side is always `/bin/sh`, so use
+  `shlex` here on Windows too, never quoting for the local shell.
+- **UTF-8 on both streams** — `src/cinna/platform_compat.py:utf8_output()`, called by
+  `src/cinna/console.py`; without it non-ASCII output crashes in a Windows pipe.
 - **stdout/stderr split honored** — route by `metadata.stream`, flush each chunk;
   buffering or merging would corrupt piped/redirected output.
 - **Exit-code fidelity** — map `done`/`interrupted`/`error`/Ctrl+C to the right
