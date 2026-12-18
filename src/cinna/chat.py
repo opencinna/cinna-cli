@@ -37,6 +37,7 @@ from cinna.account import (
 )
 from cinna.client import AccountClient
 from cinna.config import find_workspace_root, load_config
+from cinna.platform_compat import StdinNotUtf8, read_stdin_text
 from cinna.errors import EXIT_NETWORK, CinnaExit, PlatformError
 
 logger = logging.getLogger("cinna.chat")
@@ -211,7 +212,10 @@ def run_chat(
     message = " ".join(message_tokens).strip()
     if not message:
         if not sys.stdin.isatty():
-            message = sys.stdin.read().strip()
+            try:
+                message = read_stdin_text().strip()
+            except StdinNotUtf8 as exc:
+                raise click.ClickException(str(exc))
         else:
             message = console.prompt("Message", default="", show_default=False).strip()
     if not message and not file_paths:

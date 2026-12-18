@@ -769,3 +769,27 @@ def test_connections_scopes_not_owner_json(runner, conn_client):
     result = runner.invoke(cli, ["agent-api", "connections", "scopes", "Hello Testing Agent", CRED_ID, "--clear", "--json"])
     assert result.exit_code == 1
     assert json.loads(result.output.strip().splitlines()[-1])["code"] == "not_owner"
+
+
+def test_request_file_body_json_from_stdin_is_utf8_whatever_the_code_page(account_root, conn_client):
+    conn_client.file_capability_request.return_value = {"id": "req-1", "title": "T", "status": "new"}
+    body = {"title": "é ž ✓", "need": "N"}
+    raw = b"\xef\xbb\xbf" + json.dumps(body, ensure_ascii=False).encode("utf-8")
+    result = CliRunner(charset="cp1252").invoke(
+        cli,
+        ["agent-api", "request", "file", "Hello Testing Agent", CRED_ID, "--body-json", "-", "--json"],
+        input=raw,
+    )
+    assert result.exit_code == 0, out(result)
+    assert conn_client.file_capability_request.call_args.args[2] == body
+
+
+def test_request_file_body_json_stdin_that_is_not_utf8_is_a_usage_error(runner, conn_client):
+    result = runner.invoke(
+        cli,
+        ["agent-api", "request", "file", "Hello Testing Agent", CRED_ID, "--body-json", "-"],
+        input='{"title": "é"}'.encode("cp1252"),
+    )
+    assert result.exit_code == 2
+    assert "not valid UTF-8" in out(result)
+    conn_client.file_capability_request.assert_not_called()

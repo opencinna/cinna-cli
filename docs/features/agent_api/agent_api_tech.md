@@ -251,7 +251,8 @@ contract but has no exit-2 case (it returns the buffered
 - `src/cinna/agent_api_connections.py:build_request_body()` — flags → the
   strict body (`title`, `need`, `proposed_endpoint` from a JSON file or stdin,
   `example_request`, `example_response`, `spec_version_seen`), or `--body-json`
-  alone (combining it with a field flag is a usage error). No local field
+  alone (combining it with a field flag is a usage error). Stdin is read as UTF-8 on
+  every system, with or without a BOM; other bytes give a usage error. No local field
   validation: core's 422 is the authority.
 - `src/cinna/agent_api_connections.py:run_request_list()` — titles, statuses,
   versions and owners' notes go into `rich.text.Text` cells, never markup.

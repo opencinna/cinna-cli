@@ -77,7 +77,8 @@ message itself.
 ### Provide the message different ways
 - Positional argument, piped on stdin (`echo "ping" | cinna chat --agent x`), or —
   in a TTY with no message — an interactive prompt. With no message and no file,
-  the command errors cleanly rather than hanging.
+  the command errors cleanly rather than hanging. Piped text is read as UTF-8 on every
+  system, with or without a BOM; other bytes give a clear error.
 
 ### Get back a turn a dead command left running
 - The agent's turn runs on the platform whether or not anyone is polling. When a

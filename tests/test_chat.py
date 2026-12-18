@@ -697,3 +697,30 @@ def test_chat_attach_takes_no_message(runner, account_root, monkeypatch):
     result = runner.invoke(cli, ["chat", "--attach", "sess-1", "hello"])
     assert result.exit_code == 2
     assert "sends nothing" in result.output
+
+
+# ── piped text is UTF-8 on every system ──────────────────────────────────────
+
+TEXT = "é ž ✓"
+
+
+def test_chat_message_from_stdin_is_utf8_whatever_the_code_page(account_root, monkeypatch):
+    """A stdin whose text layer is cp1252, as on Windows, still gives the UTF-8 bytes."""
+    monkeypatch.chdir(account_root)
+    fake = FakeClient()
+    monkeypatch.setattr("cinna.chat.AccountClient", lambda cfg: fake)
+    result = CliRunner(charset="cp1252").invoke(
+        cli, ["chat", "--agent", "CRM Agent"], input=b"\xef\xbb\xbf" + TEXT.encode("utf-8")
+    )
+    # The runner's cp1252 also encodes the output, which fails on "✓"; only what was sent counts.
+    assert fake.last_content == TEXT
+
+
+def test_chat_stdin_that_is_not_utf8_is_a_clear_error(runner, account_root, monkeypatch):
+    monkeypatch.chdir(account_root)
+    monkeypatch.setattr("cinna.chat.AccountClient", lambda cfg: FakeClient())
+    result = runner.invoke(cli, ["chat", "--agent", "CRM Agent"], input="é".encode("cp1252"))
+    assert result.exit_code != 0
+    assert "not valid UTF-8" in result.output
+    assert "Traceback" not in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)

@@ -20,7 +20,6 @@ notes) prints verbatim, never as Rich markup.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import click
@@ -35,6 +34,7 @@ from cinna.account import (
 )
 from cinna.client import AccountClient, drop_token
 from cinna.errors import EXIT_ERROR, CinnaExit
+from cinna.platform_compat import StdinNotUtf8, read_stdin_text
 
 # What each ``unavailable_reason`` means and what to do — plain text.
 _UNAVAILABLE_REMEDIES = {
@@ -299,9 +299,11 @@ def run_connection_spec(agent_ref: str, connection_ref: str, output: str | None)
 def _read_json_source(source: str, flag: str):
     """``FILE`` or ``-`` (stdin) → parsed JSON."""
     try:
-        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+        text = read_stdin_text() if source == "-" else Path(source).read_text(encoding="utf-8")
     except OSError as exc:
         raise click.UsageError(f"{flag}: cannot read {source}: {exc}")
+    except (StdinNotUtf8, UnicodeDecodeError) as exc:
+        raise click.UsageError(f"{flag}: {exc}")
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:

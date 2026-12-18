@@ -218,6 +218,26 @@ def utf8_output() -> None:
                 stream.reconfigure(encoding="utf-8")
 
 
+class StdinNotUtf8(ValueError):
+    """Text piped on stdin is not UTF-8."""
+
+
+def read_stdin_text() -> str:
+    """All of stdin as text, read as UTF-8 on every system.
+
+    ``sys.stdin.read()`` decodes with the local code page on Windows, so a pipe with
+    "é" or "✓" arrives garbled. A leading BOM, which Windows tools often write, is
+    dropped. Bytes that are not UTF-8 raise ``StdinNotUtf8``.
+    """
+    raw = getattr(sys.stdin, "buffer", None)
+    if raw is None:  # a replaced stdin that only has text
+        return sys.stdin.read().removeprefix("\ufeff")
+    try:
+        return raw.read().decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise StdinNotUtf8(f"the input on stdin is not valid UTF-8 ({exc.reason} at byte {exc.start})") from exc
+
+
 # ── texts and tools ──────────────────────────────────────────────────────────
 
 

@@ -142,6 +142,11 @@ Functions without a module name are in `src/cinna/platform_compat.py`.
 
 ### Stdin and pipes
 
+- **Read text from a pipe with `read_stdin_text()`, not `sys.stdin.read()`.** On Windows
+  the latter decodes with the local code page. The helper reads the bytes and decodes
+  them as UTF-8, drops a leading BOM and raises `StdinNotUtf8` for anything else; the
+  caller turns that into a command error. An interactive terminal is not affected, and
+  `console.prompt()` keeps reading a terminal as before.
 - **Do not wait for a pipe in the asyncio event loop.** Windows cannot connect stdin to
   it. Read in a thread, as `_StdinReader` in `src/cinna/sync_ssh_shim.py` does.
 - **Call `plain_reads(fd)` before `os.read()` on a pipe that carries bytes.** On Windows
