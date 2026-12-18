@@ -739,7 +739,8 @@ def test_layout_json_supplies_the_exclude_list(
     assert (dest / "AGENTS.md").is_file()  # this contract did not exclude it
     assert not (dest / "credentials").exists()  # mandatory exclusion survives
     assert not (dest / "app-data").exists()
-    assert "layout.json" in result.output
+    # A long temporary path wraps the line, also inside the name.
+    assert "layout.json" in "".join(result.output.split())
     assert "DEGRADED" not in result.output
 
 
