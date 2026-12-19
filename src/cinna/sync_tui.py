@@ -34,6 +34,7 @@ from textual.widgets import Footer, Header, OptionList, RichLog, Static, TabbedC
 from textual.widgets.option_list import Option
 
 from .config import CinnaConfig, workspace_dir
+from .errors import mutagen_start_error
 from .mutagen_runtime import mutagen_binary
 from .platform_compat import DETACHED
 from .sync_session import _safe_int, base_status
@@ -444,9 +445,9 @@ class SyncApp(App):
                         env=self._env,
                         **DETACHED,
                     )
-                except (FileNotFoundError, OSError) as exc:
+                except OSError as exc:
                     self._render_sync_tab(None)
-                    logger.error("could not spawn mutagen monitor: %s", exc)
+                    logger.error("could not spawn mutagen monitor: %s", mutagen_start_error(exc))
                     await asyncio.sleep(self.MONITOR_RESPAWN_DELAY)
                     continue
 
@@ -512,8 +513,8 @@ class SyncApp(App):
                 env=self._env,
                 **DETACHED,
             )
-        except (FileNotFoundError, OSError) as exc:
-            return f"(mutagen unavailable: {exc})"
+        except OSError as exc:
+            return f"(mutagen unavailable: {mutagen_start_error(exc)})"
 
         try:
             stdout, _ = await proc.communicate()
@@ -886,7 +887,8 @@ class SyncApp(App):
             )
         except (FileNotFoundError, OSError) as exc:
             self._log_to_activity(
-                f"[red]could not invoke `mutagen sync reset`[/red]: {exc}",
+                "[red]could not invoke `mutagen sync reset`[/red]: "
+                + escape(str(mutagen_start_error(exc))),
                 level="error",
             )
             return False

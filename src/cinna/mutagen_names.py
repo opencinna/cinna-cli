@@ -10,6 +10,11 @@ MUTAGEN_BIN_ENV = "CINNA_MUTAGEN_BIN"
 MUTAGEN_PATH_FILE = "mutagen-path"
 
 
+def mutagen_override() -> str:
+    """The value of ``CINNA_MUTAGEN_BIN``, or ``""``."""
+    return os.environ.get(MUTAGEN_BIN_ENV, "").strip()
+
+
 def mutagen_binary() -> str:
     """The ``mutagen`` executable every subprocess call uses.
 
@@ -17,8 +22,7 @@ def mutagen_binary() -> str:
     Cinna Desktop ships its own pinned Mutagen next to cinna-cli and points the
     CLI at it without touching the user's PATH. Unset → plain ``mutagen``.
     """
-    override = os.environ.get(MUTAGEN_BIN_ENV, "").strip()
-    return override or "mutagen"
+    return mutagen_override() or "mutagen"
 
 
 def data_directory() -> Path:

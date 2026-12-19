@@ -113,6 +113,14 @@ on-disk folder it serves — so the user always sees the daemon's full picture.
 1. With nothing wrong and no leftover sessions, `cinna doctor` prints "Everything
    looks healthy — no stale sync state found." and exits.
 
+### Without Mutagen
+1. Doctor cannot see the sync sessions then, so it never calls the machine healthy. It
+   says that they were not checked, and still does the rest: deleted workspaces, tokens,
+   the version check.
+2. Last comes the same hint as in `cinna dev`: how to install Mutagen, or that
+   `CINNA_MUTAGEN_BIN` points to the wrong place. The exit code is 1, also with
+   `--dry-run`.
+
 ## Business rules / guardrails
 
 - **Idle paused sessions are left alone.** They cost nothing and the next command

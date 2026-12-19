@@ -18,6 +18,7 @@ import click
 from cinna import sync_session
 from cinna.platform_compat import remove_tree
 from cinna.config import CONFIG_DIR, CONFIG_FILE, CinnaConfig, load_config, workspace_dir
+from cinna.errors import MutagenNotFoundError
 
 logger = logging.getLogger("cinna.doctor")
 
@@ -78,7 +79,10 @@ def _why_keep(config: CinnaConfig, folder: Path) -> str | None:
         return "could not check whether git tracks files in it"
     if tracked:
         return "git tracks files in it: " + ", ".join(tracked)
-    sessions = sync_session.query_sessions(config)
+    try:
+        sessions = sync_session.query_sessions(config)
+    except MutagenNotFoundError:
+        return "Mutagen was not found, so its sync sessions are unknown"
     if sessions is None:
         return "the Mutagen daemon did not answer, so its sync sessions are unknown"
     carriers = sync_session.sessions_carrying_credentials(config, folder, sessions)

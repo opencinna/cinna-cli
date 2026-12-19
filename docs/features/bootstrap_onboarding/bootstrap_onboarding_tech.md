@@ -136,7 +136,11 @@ package version.
   ANDed with `console.interactive()`; non-interactive missing → 
   `MutagenNotFoundError` (`mutagen_missing`, `required_version` in the JSON
   extra), non-interactive minor mismatch → `MutagenVersionMismatchError`
-  (`mutagen_mismatch`, `installed_version` / `required_version`).
+  (`mutagen_mismatch`, `installed_version` / `required_version`). A wrong
+  `CINNA_MUTAGEN_BIN` raises at once, also interactively: no install makes it right.
+- `src/cinna/errors.py:mutagen_start_error()` — turns the `OSError` of a failed start
+  into `MutagenNotFoundError` when there is no such program. Every place that starts
+  Mutagen for a command uses it. (`tests/test_mutagen_missing.py`)
 
 ### cinna-cli version pin
 - `src/cinna/cli_version.py:cli_version_status()` — `GET

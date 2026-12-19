@@ -147,7 +147,8 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
 4. `CINNA_MUTAGEN_BIN=<absolute path>` makes every Mutagen invocation (version
    check, session commands, the TUI monitor) use that binary instead of the
    `mutagen` on PATH — the desktop ships its own pinned copy. A path that is not
-   executable counts as "not installed", never as a silent fallback.
+   executable counts as "not installed", never as a silent fallback, and the error
+   names the variable and its value.
 5. `cinna doctor` and `cinna account status` compare the running cinna-cli with
    the version the platform pins (its `/.well-known/cinna-desktop` discovery
    document) and say `uv tool install cinna-cli==<pin>` when behind; no pin

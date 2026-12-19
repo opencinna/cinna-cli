@@ -7,12 +7,13 @@ session.
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 from cinna import sync_scope, sync_session, sync_state
 from cinna.config import CinnaConfig, list_agent_registry, load_config, workspace_dir
-from cinna.errors import EXIT_ERROR, CinnaExit
+from cinna.errors import EXIT_ERROR, CinnaExit, MutagenNotFoundError, mutagen_start_error
 from cinna.mutagen_names import data_directory, mutagen_binary, session_name
 
 SCHEMA = 1
@@ -35,15 +36,26 @@ def _unavailable(detail: str) -> CinnaExit:
     return CinnaExit(EXIT_ERROR, "mutagen_unavailable", f"Mutagen did not answer: {detail}")
 
 
+def _start_error(exc: OSError) -> CinnaExit:
+    error = mutagen_start_error(exc)
+    return error if isinstance(error, CinnaExit) else _unavailable(str(exc))
+
+
+def _daemon_socket_exists() -> bool:
+    return (data_directory() / "daemon" / "daemon.sock").exists()
+
+
 def running_sessions() -> list[dict]:
-    """Every session of a running daemon; empty when none runs."""
-    if not (data_directory() / "daemon" / "daemon.sock").exists():
+    """Every session of a running daemon; empty when none runs or Mutagen is missing."""
+    if not _daemon_socket_exists():
         return []
     try:
         result = _mutagen(["sync", "list", "--template", "{{json .}}"], timeout=10)
     except FileNotFoundError:
         return []
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
+        raise _start_error(exc) from exc
+    except subprocess.TimeoutExpired as exc:
         raise _unavailable(str(exc)) from exc
     if result.returncode != 0:
         if "is the daemon running" in result.stderr:
@@ -127,12 +139,16 @@ def list_sessions() -> list[dict]:
 def stop_session(identifier: str) -> dict:
     """Pause exactly one session, cinna's or not."""
     if not any(s.get("identifier") == identifier for s in running_sessions()):
+        if _daemon_socket_exists() and shutil.which(mutagen_binary()) is None:
+            raise MutagenNotFoundError()
         raise CinnaExit(
             EXIT_ERROR, "session_not_found", f"No running Mutagen session {identifier}."
         )
     try:
         result = _mutagen(["sync", "pause", identifier], timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
+        raise _start_error(exc) from exc
+    except subprocess.TimeoutExpired as exc:
         raise _unavailable(str(exc)) from exc
     if result.returncode != 0:
         raise CinnaExit(EXIT_ERROR, "stop_failed", result.stderr.strip() or "pause failed")

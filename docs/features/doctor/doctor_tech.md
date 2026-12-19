@@ -61,7 +61,9 @@ lives in `src/cinna/`, tests in `tests/`.
   human-readable result string or raises.
 - `src/cinna/doctor.py:run_doctor()` — scans, prints the report tables on every
   run, returns early on `--dry-run`, then runs the three confirmed steps and
-  prints the applied/terminated summary.
+  prints the applied/terminated summary. The report and the steps are in
+  `_report_and_repair()`. When `_missing_mutagen()` finds no Mutagen, `run_doctor()` does
+  them all the same and then raises that `MutagenNotFoundError` (exit 1).
 - `src/cinna/doctor.py:_apply_step()` — confirm (default Yes; `--yes` skips the
   prompt), then apply a group of findings in category order, fail-soft per finding.
 - `src/cinna/doctor.py:_collect_cinna_sessions()` — every live `cinna-*` session
@@ -144,7 +146,8 @@ agent ends with a fresh token and no dangling session.
   reported or terminated. (`tests/test_doctor.py:test_sweep_ignores_non_cinna_sessions`)
 - **Daemon-down tolerance** — `list_all_sessions()` exceptions are caught in both
   `diagnose()` and `_collect_cinna_sessions()` and degrade to an empty list, so a
-  registry-only repair still runs.
+  registry-only repair still runs. A missing Mutagen is reported on top of that.
+  (`tests/test_mutagen_missing.py:test_doctor_reports_it_and_still_does_the_rest`)
 - **Single account-token probe** — the account token is probed at most once per
   account root; expired-account sub-agents are grouped into one
   `account_token_expired` finding rather than N doomed re-mints.

@@ -18,8 +18,12 @@ Exit codes (see ``docs/features/bootstrap_onboarding``):
   12  the platform could not be reached, or answered 5xx
 """
 
+import errno
+import shutil
+
 import click
 
+from cinna.mutagen_names import MUTAGEN_BIN_ENV, mutagen_binary, mutagen_override
 from cinna.platform_compat import mutagen_missing_hint, mutagen_upgrade_hint
 
 EXIT_OK = 0
@@ -285,19 +289,38 @@ class ComponentRefusal(CinnaExit):
 
 
 class MutagenNotFoundError(CinnaExit):
-    """Mutagen is not installed or not on PATH."""
+    """Mutagen is not installed or not on PATH, or ``CINNA_MUTAGEN_BIN`` is wrong."""
 
     def __init__(self, required_version: str | None = None):
-        msg = "Mutagen is required but was not found on PATH."
+        override = mutagen_override()
+        if override:
+            msg = f"{MUTAGEN_BIN_ENV} does not point to a working Mutagen: {override}"
+            hint = (
+                "Set it to the full path of the mutagen program, or remove it to use "
+                "the mutagen on PATH."
+            )
+        else:
+            msg = "Mutagen is required but was not found on PATH."
+            hint = mutagen_missing_hint(required_version)
         if required_version:
             msg += f" (required version: {required_version})"
-        msg += f"\n{mutagen_missing_hint(required_version)}"
+        msg += f"\n{hint}"
         super().__init__(
             EXIT_ERROR,
             "mutagen_missing",
             msg,
             extra={"required_version": required_version} if required_version else None,
         )
+
+
+def mutagen_start_error(exc: OSError) -> Exception:
+    """What to raise or show when starting ``mutagen_binary()`` gave ``exc``:
+    ``MutagenNotFoundError`` when there is no such program, else ``exc`` itself (a
+    missing working folder, for one, gives the same ``FileNotFoundError``)."""
+    not_a_program = isinstance(exc, PermissionError) or exc.errno == errno.ENOEXEC
+    if shutil.which(mutagen_binary()) is None or (mutagen_override() and not_a_program):
+        return MutagenNotFoundError()
+    return exc
 
 
 class MutagenVersionMismatchError(CinnaExit):

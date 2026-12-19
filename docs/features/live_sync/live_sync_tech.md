@@ -241,6 +241,11 @@ child via `--agent`).
 
 ### Mutagen runtime gating (`src/cinna/mutagen_runtime.py`)
 
+- `src/cinna/sync_session.py:_run_mutagen()` — raises `MutagenNotFoundError` when the
+  program is missing, and `query_sessions()` lets it through: it is not "the daemon did
+  not answer". Callers that can do without (`clone_patterns()`, the git guard, the check of
+  leftover `credentials/`) catch it. It is a `CinnaExit`, not an `OSError`.
+
 - `detect_local_mutagen()` — `shutil.which("mutagen")` + `mutagen version`, parsed by
   `_parse_mutagen_version()`.
 - `fetch_required_mutagen(client, agent_id)` — `GET /sync-runtime` → version + agent

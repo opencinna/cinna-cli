@@ -304,6 +304,10 @@ authenticate the tunnel and auto-wake a suspended environment.
   `cinna agent restart-env` / `rebuild-env` reconnect this machine's session
   themselves once the environment is back. While Mutagen reconnects, `status`
   reads `disconnected`, not `error`.
+- **Without Mutagen a command that needs it says how to install it** and exits 1, or
+  names a wrong `CINNA_MUTAGEN_BIN`. `exec` and `chat` need it only when this machine
+  has a session for the agent. `cinna sync sessions` gives an empty list, `cinna
+  disconnect` and `disconnect-all` go on with a warning, and `cinna list` does not use it.
 
 ## Architecture overview
 

@@ -452,12 +452,16 @@ def refuse_while_old_session(
     refused. Without Mutagen, or without any saved session, nothing is.
     """
     from cinna import sync_session
+    from cinna.errors import MutagenNotFoundError
     from cinna.mutagen_names import any_saved_session, mutagen_binary
 
     if shutil.which(mutagen_binary()) is None or not any_saved_session():
         return
     folder = workspace_root / "workspace" / "credentials"
-    sessions = sync_session.query_sessions(config)
+    try:
+        sessions = sync_session.query_sessions(config)
+    except MutagenNotFoundError:  # CINNA_MUTAGEN_BIN names a file that does not run
+        sessions = None
     if sessions is None:
         if _tracks_credentials(clone_root(config, workspace_root), subdir, url, ref, auth):
             raise click.ClickException(

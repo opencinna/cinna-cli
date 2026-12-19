@@ -243,9 +243,9 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
   ```
 - **Expected:** the first run starts sync through the override (with PATH's
   `mutagen` removed it still works; `.cinna/config.json` records that binary's
-  version). The second exits `1` with `Error: Mutagen is required but was not
-  found on PATH. (required version: …)` — a structured `mutagen_missing`,
-  not a wait for Enter.
+  version). The second exits `1` with `Error: CINNA_MUTAGEN_BIN does not point to a
+  working Mutagen: /nonexistent (required version: …)` — a structured
+  `mutagen_missing`, not a wait for Enter.
 - **Watch for:** the daemon / TUI still spawning PATH's `mutagen` (check
   `ps`); the override falling back to PATH silently when unset-but-invalid.
 

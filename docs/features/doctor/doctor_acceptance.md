@@ -258,6 +258,17 @@ that's where the subtle fan-out bugs live.
 - **Watch for:** an offer while a paused or unscoped session exists; a git-tracked
   folder being offered.
 
+### 15. Without Mutagen doctor does not say "healthy"
+
+- **Setup:** a registry entry whose folder was deleted; a shell whose PATH has no
+  `mutagen`.
+- **Steps:** `cinna doctor --dry-run`; `cinna doctor --yes`; once more with
+  `CINNA_MUTAGEN_BIN=/nonexistent`.
+- **Expected:** each says that sync sessions were not checked, ends with the install hint
+  (with the variable set: its name and value) and exits 1. The stale entry is listed by
+  the first and removed by the second.
+- **Watch for:** "Everything looks healthy"; a traceback.
+
 ## Cross-cutting invariants (must hold across all scenarios)
 
 - **`cinna-*` only** — no table ever lists, and no fix ever terminates, a session

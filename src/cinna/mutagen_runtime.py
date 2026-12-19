@@ -19,7 +19,11 @@ from cinna.config import CinnaConfig, save_config
 from cinna.errors import MutagenNotFoundError, MutagenVersionMismatchError
 from cinna import console
 from cinna.platform_compat import mutagen_install_hint
-from cinna.mutagen_names import MUTAGEN_BIN_ENV, mutagen_binary  # noqa: F401 — re-exported
+from cinna.mutagen_names import (  # noqa: F401 — mutagen_binary is re-exported
+    MUTAGEN_BIN_ENV,
+    mutagen_binary,
+    mutagen_override,
+)
 
 logger = logging.getLogger("cinna.mutagen_runtime")
 
@@ -42,7 +46,7 @@ def detect_local_mutagen() -> InstalledMutagen | None:
     version. An override that does not point at an executable counts as
     "not installed" — never silently falls back to a different binary than
     the one sync will run."""
-    override = os.environ.get(MUTAGEN_BIN_ENV, "").strip()
+    override = mutagen_override()
     if override:
         path = override if os.access(override, os.X_OK) else None
         if path is None:
@@ -60,7 +64,8 @@ def detect_local_mutagen() -> InstalledMutagen | None:
             encoding="utf-8",
             timeout=5,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("%s version: %s", path, exc)
         return None
 
     version = _parse_mutagen_version(result.stdout)
@@ -134,7 +139,8 @@ def ensure_mutagen_ready(
     interactive = interactive and console.interactive()
 
     if installed is None:
-        if interactive:
+        # Installing does not help a wrong CINNA_MUTAGEN_BIN, so no waiting for it.
+        if interactive and not mutagen_override():
             install_mutagen(required)
             if console.confirm(
                 "Run the command above, then press Enter to continue.", default=True

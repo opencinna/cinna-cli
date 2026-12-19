@@ -57,6 +57,7 @@ import click
 from cinna import console
 from cinna import leftover_credentials
 from cinna import sync_scope, sync_session
+from cinna.errors import MutagenNotFoundError
 from cinna.platform_compat import upgrade_hint
 from cinna.config import (
     CONFIG_DIR,
@@ -756,6 +757,9 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     Findings doctor can't fix itself (standalone expired tokens) are reported
     only, never touched. The live-session inventory — with the agent and folder
     each belongs to — is shown up front, on every run.
+
+    Without Mutagen the sessions cannot be checked. Everything else still is, and
+    ``MutagenNotFoundError`` comes last.
     """
     with console.spinner("Scanning registry and Mutagen sessions…"):
         findings = diagnose()
@@ -763,6 +767,33 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     entries = list_agent_registry()
     findings.extend(_cli_version_findings(entries))
     cfg = _daemon_config(entries)
+    missing = _missing_mutagen(cfg)
+    if missing:
+        console.warn("Mutagen was not found, so sync sessions were not checked.")
+    _report_and_repair(findings, entries, cfg, dry_run, yes, mutagen_missing=bool(missing))
+    if missing:
+        raise missing
+
+
+def _missing_mutagen(cfg: CinnaConfig) -> MutagenNotFoundError | None:
+    try:
+        sync_session.list_all_sessions(cfg)
+    except MutagenNotFoundError as exc:
+        return exc
+    except Exception:  # what else can go wrong is logged where the sessions are used
+        pass
+    return None
+
+
+def _report_and_repair(
+    findings: list[Finding],
+    entries: list[dict],
+    cfg: CinnaConfig,
+    dry_run: bool,
+    yes: bool,
+    *,
+    mutagen_missing: bool,
+) -> None:
     live = _collect_cinna_sessions(entries, cfg)
     leftovers = leftover_credentials.find(entries)
     not_syncing = _collect_sync_problems(entries, cfg)
@@ -777,7 +808,8 @@ def run_doctor(dry_run: bool, yes: bool) -> None:
     active = [s for s in live if s.identifier not in problem_sessions]
 
     if not (findings or active or leftovers.removable or leftovers.kept or not_syncing):
-        console.status("Everything looks healthy — no stale sync state found.")
+        if not mutagen_missing:
+            console.status("Everything looks healthy — no stale sync state found.")
         return
 
     if not findings and active:

@@ -29,6 +29,7 @@ from cinna.config import (
     workspace_dir,
 )
 from cinna import console, mutagen_files, platform_compat, sync_scope, sync_state
+from cinna.errors import MutagenNotFoundError, mutagen_start_error
 from cinna.mutagen_names import (  # session_name is re-exported
     MUTAGEN_PATH_FILE,
     has_saved_session,
@@ -114,18 +115,23 @@ def _run_mutagen(
     check: bool = False,
     capture: bool = True,
 ) -> subprocess.CompletedProcess:
-    """Run `mutagen <args>` with the right env."""
+    """Run `mutagen <args>` with the right env. Raises ``MutagenNotFoundError`` when
+    there is no such program."""
     cmd = [mutagen_binary(), *args]
     logger.debug("exec: %s (cwd=%s)", " ".join(cmd), cwd)
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        env=_mutagen_env(config),
-        capture_output=capture,
-        text=True,
-        encoding="utf-8",
-        check=check,
-    )
+    env = _mutagen_env(config)
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            capture_output=capture,
+            text=True,
+            encoding="utf-8",
+            check=check,
+        )
+    except OSError as exc:
+        raise mutagen_start_error(exc) from exc
 
 
 def ensure_daemon_running(config: CinnaConfig) -> None:
@@ -1021,7 +1027,8 @@ def _local_dir(session: dict) -> Path:
 
 
 def query_sessions(config: CinnaConfig) -> list[dict] | None:
-    """Every session in the daemon; None when it did not give a usable answer.
+    """Every session in the daemon; None when it did not give a usable answer. Raises
+    ``MutagenNotFoundError`` when Mutagen is missing.
 
     ``_list_sessions`` reads a failure as "no sessions", which is no basis for
     deleting anything.
@@ -1343,7 +1350,10 @@ def clone_patterns(config: CinnaConfig, workspace_root: Path, scope: Scope) -> l
     session ignores, and everything is extracted when the daemon cannot be asked.
     """
     local = workspace_dir(workspace_root)
-    sessions = query_sessions(config)
+    try:
+        sessions = query_sessions(config)
+    except MutagenNotFoundError:
+        sessions = None
     if sessions is None:
         return []
     here = [s for s in sessions if _same_dir(_local_dir(s), local)]
