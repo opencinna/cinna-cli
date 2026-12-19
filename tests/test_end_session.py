@@ -210,6 +210,23 @@ def test_a_folder_that_cannot_be_deleted_is_not_called_clean(mutagen, agents, mo
     assert lookup_agent_registry("one-1234567") and not (agents / "two").exists()
 
 
+def test_a_registry_that_cannot_be_written_is_not_called_undeleted(mutagen, agents, monkeypatch):
+    from cinna import main
+
+    real = main.remove_agent_registry
+
+    def remove(agent_id):
+        if agent_id == "one-1234567":
+            raise OSError("no")
+        real(agent_id)
+
+    monkeypatch.setattr(main, "remove_agent_registry", remove)
+    code, output = _run("disconnect-all")
+    assert code == 1 and DONE not in output and "Not deleted completely" not in output
+    assert "Deleted, but still in the registry: one." in output
+    assert not (agents / "one").exists() and lookup_agent_registry("two-1234567") is None
+
+
 def test_a_taken_lock_keeps_the_folder_and_says_why(mutagen, agents, monkeypatch):
     real = sync_session.locked
 

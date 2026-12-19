@@ -4525,6 +4525,7 @@ def disconnect_all():
     results: list[tuple[str, str, str]] = []  # (label, phase, result)
     kept: list[tuple[str, str]] = []  # (directory, why)
     undeleted: list[str] = []
+    registered: list[str] = []  # deleted, but the registry still has them
     hint = ""
 
     with console.file_progress() as progress:
@@ -4547,6 +4548,7 @@ def disconnect_all():
                     remove_tree(ws_dir)
                     results.append((label, phase, "deleted"))
                     if config is not None:
+                        phase = "Registry entry"
                         remove_agent_registry(config.agent_id)
                     progress.advance(task)
             except Exception as e:
@@ -4563,6 +4565,10 @@ def disconnect_all():
                     results.append((label, phase, "failed: not stopped for certain"))
                     results.append((label, "Directory", "kept"))
                     progress.advance(task, 2)
+                elif phase == "Registry entry":
+                    registered.append(ws_dir.name)
+                    results.append((label, phase, f"failed: {e}"))
+                    progress.advance(task)
                 else:
                     undeleted.append(ws_dir.name)
                     hint = hint or held_folder_hint(e)
@@ -4592,7 +4598,7 @@ def disconnect_all():
     console.console.print()
     for name, reason in kept:
         console.console.print(f"[bold]{escape(name)}/[/bold]: {escape(reason)}", soft_wrap=True)
-    if not (kept or undeleted):
+    if not (kept or undeleted or registered):
         console.status("All agent workspaces cleaned up.")
         return
     problems = []
@@ -4606,6 +4612,8 @@ def disconnect_all():
         problems.append(f"Not deleted completely: {', '.join(undeleted)}. Delete the rest by hand.")
         if hint:
             problems.append(hint)
+    if registered:
+        problems.append(f"Deleted, but still in the registry: {', '.join(registered)}.")
     raise CinnaExit(EXIT_ERROR, "workspaces_kept", " ".join(problems))
 
 
