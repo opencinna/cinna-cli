@@ -198,6 +198,9 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
 - **Watch for:** a nested-layout agent not detected (config one level down);
   deleting a sibling dir that is **not** a cinna workspace; registry rows surviving
   the directory deletion.
+- **Several agents in one folder:** put both checkouts into one folder, a third one deeper
+  in it, and run the command from above. The table must list all three before the
+  question. When one of them can't be stopped, the whole folder stays.
 - **On Windows:** run `mutagen daemon stop`, then `cinna sync push` inside one checkout, so
   that this command starts the daemon. `cinna disconnect-all` from the parent dir must
   still delete that folder, with exit 0.

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from cinna import config as config_module
 from cinna import platform_compat, sync_overview, sync_scope, sync_session, sync_state
 from cinna.config import save_config, workspace_dir
 from cinna.main import cli
-from cinna.mutagen_names import mutagen_binary
+from cinna.mutagen_names import mutagen_binary, session_name
 from cinna.sync_session import sync_now
 
 from .conftest import needs_symlinks
@@ -415,6 +416,49 @@ def test_disconnect_all_keeps_a_folder_whose_sync_cannot_be_stopped(world, monke
     result = disconnect_all()
     assert result.exit_code == 0 and not root.exists()
     assert tree(world.remote) == files and not world.sessions()
+
+
+def test_disconnect_all_keeps_both_agents_of_a_folder_when_one_stop_fails(world, monkeypatch):
+    agents = world.root / "agents"
+    names = ("one", "two")
+    remotes = {name: world.remote / name for name in names}
+    real = sync_session._run_mutagen
+    refuse = set()
+
+    def run(args, config, **kw):
+        if args[:2] == ["sync", "terminate"] and refuse & set(args):
+            return subprocess.CompletedProcess(args, 1, "", "Error: refused")
+        # ``world`` gives every agent one folder; here each has its own.
+        args = [
+            a.replace(":/app/workspace", f":{remotes[config.agent_name]}")
+            if config.agent_name in remotes else a
+            for a in args
+        ]
+        return real(args, config, **kw)
+
+    monkeypatch.setattr(sync_session, "_run_mutagen", run)
+    for name in names:
+        config = replace(world.config, agent_id=f"{name}-1234567", agent_name=name)
+        remotes[name].mkdir()
+        save_config(config, agents / name)
+        put(workspace_dir(agents / name), "main.py", name)
+        put(workspace_dir(agents / name), "scripts/a.py", name)
+        sync_now(config, agents / name)
+    before = {name: tree(remotes[name]) for name in names}
+    assert all(files["main.py"] == name for name, files in before.items())
+    monkeypatch.chdir(world.root)
+
+    refuse.add(session_name("two-1234567"))
+    for code in (1, 0):
+        result = CliRunner().invoke(cli, ["disconnect-all"], input="y\n")
+        time.sleep(3)  # for a deletion to travel
+        assert result.exit_code == code, result.output
+        assert {name: tree(remotes[name]) for name in names} == before
+        if code:
+            assert all(tree(workspace_dir(agents / name)) == before[name] for name in names)
+            assert all((agents / name / ".cinna" / "config.json").exists() for name in names)
+        refuse.clear()
+    assert not agents.exists()
 
 
 def test_the_daemon_does_not_hold_the_folder_it_was_started_from(world, monkeypatch):

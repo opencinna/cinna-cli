@@ -4,8 +4,10 @@ import logging
 import os
 import platform
 import shlex
+import stat
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -17,9 +19,13 @@ from cinna import sync_scope, sync_session
 from cinna.sync_scope import human_size
 from cinna.client import PlatformClient
 from cinna.config import (
+    CONFIG_DIR,
+    CONFIG_FILE,
+    CinnaConfig,
     find_workspace_root,
     list_agent_registry,
     load_config,
+    lookup_agent_registry,
     remove_agent_registry,
 )
 from cinna.artifacts import artifacts
@@ -28,7 +34,13 @@ from cinna.delegation import delegation
 from cinna.errors import EXIT_ERROR, CinnaExit, NetworkError
 from cinna.logging import close_log
 from cinna.mutagen_runtime import ensure_mutagen_ready
-from cinna.platform_compat import held_folder_hint, line_end_of, login_shell, remove_tree
+from cinna.platform_compat import (
+    held_folder_hint,
+    is_link,
+    line_end_of,
+    login_shell,
+    remove_tree,
+)
 
 logger = logging.getLogger("cinna.exec")
 
@@ -4438,15 +4450,82 @@ def disconnect():
     console.status("Disconnected. Workspace files preserved.")
 
 
+@dataclass
+class _Found:
+    """An agent in a folder that ``disconnect-all`` deletes."""
+
+    folder: Path  # holds its .cinna/
+    config: CinnaConfig | None  # None: can't be read
+
+    @property
+    def has_config(self) -> bool:
+        # Not ``is_file()``: from Python 3.14 on that says no when access is denied.
+        try:
+            return stat.S_ISREG(os.stat(self.folder / CONFIG_DIR / CONFIG_FILE).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+    @property
+    def key(self) -> tuple:
+        return self.folder, self.config and self.config.agent_id
+
+    def __str__(self) -> str:
+        where = self.folder.relative_to(Path.cwd())
+        return f"{self.config.agent_name} ({where})" if self.config else str(where)
+
+
+def _listed(folder: Path) -> tuple[set[str], list[Path]]:
+    """The names in ``folder``, in lower case, and its folders that aren't links."""
+    with os.scandir(folder) as entries:
+        items = list(entries)
+    folders = [e for e in items if e.is_dir(follow_symlinks=False) and not is_link(e.path)]
+    return {e.name.lower() for e in items}, [Path(e.path) for e in folders]
+
+
+def _found_in(folder: Path) -> list[_Found]:
+    """Every agent below ``folder``, at any depth and inside another agent too. Raises
+    ``OSError`` when a part can't be listed.
+
+    ``account._iter_agent_dirs`` leaves out big folders and what it can't list. This
+    list says what gets deleted, so it has to be complete. It goes where
+    ``remove_tree`` goes: into everything but links.
+    """
+    found = []
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        names, below = _listed(current)
+        agent = _Found(current, None)
+        if CONFIG_DIR in names and agent.has_config:
+            try:
+                config = load_config(current)
+                if config.agent_id and isinstance(config.agent_id, str):
+                    agent.config = config
+            except Exception:
+                pass  # listed as unknown
+            found.append(agent)
+        pending += below
+    return sorted(found, key=lambda a: a.folder)
+
+
+def _is_agent_folder(folder: Path) -> bool:
+    """Whether ``disconnect-all`` deletes this folder: an agent is in it or one level
+    below (``<clone>/<subdir>/.cinna/``). One with agents only further down may hold
+    much else, so it stays."""
+    return any(_Found(f, None).has_config for f in [folder, *_listed(folder)[1]])
+
+
 @cli.command(name="disconnect-all")
 def disconnect_all():
     """Remove all agent workspaces in the current directory.
 
-    Scans subdirectories for cinna workspaces (.cinna/config.json), stops each
-    sync session, and deletes the directories entirely. A directory whose sync can't
-    be stopped for certain is kept, and the exit code is 1.
+    Deletes each subdirectory that is a cinna workspace (.cinna/config.json) or has one
+    directly in it, with everything in it. First lists every agent in there, at any
+    depth, and stops their sync sessions. A directory is kept whole, and the exit code
+    is 1, when one of these can't be stopped for certain or a part of it can't be
+    searched for agents.
     """
-    from contextlib import nullcontext
+    from contextlib import ExitStack
 
     from rich.markup import escape
     from rich.panel import Panel
@@ -4454,47 +4533,46 @@ def disconnect_all():
     from rich.text import Text
 
     cwd = Path.cwd()
-    agents: list[tuple[Path, object | None]] = []
-    for child in sorted(cwd.iterdir()):
-        if not child.is_dir():
-            continue
-        # The agent's config lives either directly in this dir (legacy flat) or
-        # one level down in the Model-A nested layout (<clone>/<subdir>/.cinna/).
-        cfg_dir = None
-        if (child / ".cinna" / "config.json").is_file():
-            cfg_dir = child
-        else:
-            for grandchild in sorted(child.iterdir()):
-                if grandchild.is_dir() and (
-                    grandchild / ".cinna" / "config.json"
-                ).is_file():
-                    cfg_dir = grandchild
-                    break
-        if cfg_dir is None:
-            continue
-        # Delete the top-level dir (clone root for nested agents) on cleanup, but
-        # load the config from wherever .cinna/ actually is.
-        try:
-            agents.append((child, load_config(cfg_dir)))
-        except Exception:
-            agents.append((child, None))
+    folders: list[tuple[Path, list[_Found]]] = []
+    unsearched: list[str] = []
+    with console.console.status("Looking for agents…"):
+        for child in sorted(cwd.iterdir()):
+            try:
+                if not child.is_dir() or is_link(child):
+                    continue
+                if _is_agent_folder(child):
+                    folders.append((child, _found_in(child)))
+            except OSError as e:
+                unsearched.append(child.name)
+                console.warn(escape(f"{child.name}/ can't be searched for agents: {e}"))
 
-    if not agents:
+    not_searched = (
+        f"Kept, because agents may be in a part that can't be searched: {', '.join(unsearched)}."
+    )
+    if not folders:
+        if unsearched:
+            raise CinnaExit(EXIT_ERROR, "workspaces_kept", not_searched)
         console.status("No cinna workspaces found in current directory.")
         return
 
+    total = sum(len(agents) for _, agents in folders)
     table = Table(
-        title=f"Found {len(agents)} workspace{'s' if len(agents) != 1 else ''}",
+        title=f"Found {total} workspace{'s' if total != 1 else ''}",
         border_style="yellow",
         title_style="bold yellow",
     )
     table.add_column("#", style="dim", justify="right")
-    table.add_column("Directory", style="bold")
-    table.add_column("Agent")
+    table.add_column("Directory", style="bold", overflow="fold")
+    table.add_column("Agent", overflow="fold")
+    table.add_column("Found in", overflow="fold")
 
-    for i, (ws_dir, config) in enumerate(agents, 1):
-        name = config.agent_name if config else "[dim]unknown[/dim]"
-        table.add_row(str(i), f"{ws_dir.name}/", name)
+    i = 0
+    for folder, agents in folders:
+        for agent in agents:
+            i += 1
+            name = escape(str(agent.config.agent_name)) if agent.config else "[dim]unknown[/dim]"
+            where = escape(str(agent.folder.relative_to(cwd)))
+            table.add_row(str(i), escape(f"{folder.name}/"), name, where)
 
     console.console.print()
     console.console.print(table)
@@ -4505,7 +4583,7 @@ def disconnect_all():
     warning.append("stop all sync sessions", style="bold red")
     warning.append(" and ", style="yellow")
     warning.append("delete all directories", style="bold red")
-    warning.append(" listed above.", style="yellow")
+    warning.append(" listed above, with everything in them.", style="yellow")
     console.console.print(
         Panel(
             warning,
@@ -4524,56 +4602,110 @@ def disconnect_all():
 
     results: list[tuple[str, str, str]] = []  # (label, phase, result)
     kept: list[tuple[str, str]] = []  # (directory, why)
+    changed: list[str] = []  # kept too: its agents are not the listed ones
     undeleted: list[str] = []
     registered: list[str] = []  # deleted, but the registry still has them
-    hint = ""
+    hints: list[str] = []
 
     with console.file_progress() as progress:
-        task = progress.add_task("Cleaning up workspaces...", total=len(agents) * 2)
+        task = progress.add_task("Cleaning up workspaces...", total=len(folders) * 2)
 
-        for ws_dir, config in agents:
-            label = config.agent_name if config else ws_dir.name
-
-            progress.update(task, description=f"Stopping sync — {label}")
-            phase = "Sync"
-            try:
-                # The lock keeps another command from creating a session in between.
-                with sync_session.locked(config) if config else nullcontext():
-                    sync_session.end_session(config, ws_dir)
-                    results.append((label, phase, "stopped" if config else "none (config unreadable)"))
-                    progress.advance(task)
-
-                    phase = "Directory"
-                    progress.update(task, description=f"Deleting directory — {label}")
-                    remove_tree(ws_dir)
-                    results.append((label, phase, "deleted"))
-                    if config is not None:
-                        phase = "Registry entry"
-                        remove_agent_registry(config.agent_id)
-                    progress.advance(task)
-            except Exception as e:
-                if phase == "Sync":
+        for folder, agents in folders:
+            alone = len(agents) == 1
+            label = agents[0].config.agent_name if alone and agents[0].config else folder.name
+            # Those with a config first: only their sessions can be ended. In one order,
+            # so that two commands never wait for each other's locks.
+            agents = sorted(
+                agents, key=lambda a: (a.config is None, str(a.config and a.config.agent_id))
+            )
+            progress.update(task, description=f"Stopping sync — {escape(str(label))}")
+            # The locks keep other commands from creating a session in between.
+            with ExitStack() as locks:
+                current: _Found | None = None
+                stopped: list[str] = []
+                same = True
+                try:
+                    for current in agents:
+                        if current.config:
+                            locks.enter_context(sync_session.locked(current.config))
+                    current = None
+                    same = False
+                    if {a.key for a in _found_in(folder)} != {a.key for a in agents}:
+                        raise click.ClickException(
+                            "Its agents are not the ones listed above any more."
+                        )
+                    same = True
+                    # Every session is ended before the folder is checked: an agent's
+                    # folder can be inside another's, whose session covers it.
+                    for current in agents:
+                        if alone:
+                            sync_session.end_session(current.config, folder)
+                        elif current.config:
+                            sync_session.end_session(current.config)
+                            stopped.append(str(current.config.agent_name))
+                        else:
+                            sync_session.end_session(None, current.folder)
+                    if not alone:
+                        current = None
+                        sync_session.end_session(None, folder)
+                except Exception as e:
                     if isinstance(e, click.ClickException):
                         reason = e.format_message()
                     elif isinstance(e, TimeoutError):
                         reason = "Another cinna command is still working on this agent."
                     else:
                         reason = f"{type(e).__name__}: {e}"
-                    if config is None:
+                    if current and current.config is None:
                         reason = f"Its .cinna/config.json can't be read. {reason}"
-                    kept.append((ws_dir.name, reason))
-                    results.append((label, phase, "failed: not stopped for certain"))
+                    if current and not alone:
+                        reason = f"{current}: {reason}"
+                    if stopped:
+                        reason += (
+                            f" Already stopped: {', '.join(stopped)}. The next cinna command "
+                            "that syncs starts them again."
+                        )
+                    kept.append((folder.name, reason))
+                    if same:
+                        results.append((label, "Sync", "failed: not stopped for certain"))
+                    else:
+                        changed.append(folder.name)
                     results.append((label, "Directory", "kept"))
                     progress.advance(task, 2)
-                elif phase == "Registry entry":
-                    registered.append(ws_dir.name)
-                    results.append((label, phase, f"failed: {e}"))
-                    progress.advance(task)
-                else:
-                    undeleted.append(ws_dir.name)
-                    hint = hint or held_folder_hint(e)
-                    results.append((label, phase, f"failed: {e}"))
-                    progress.advance(task)
+                    continue
+                for agent in agents:
+                    if agent.config:
+                        results.append((agent.config.agent_name, "Sync", "stopped"))
+                    else:
+                        name = folder.name if alone else str(agent)
+                        results.append((name, "Sync", "none (config unreadable)"))
+                progress.advance(task)
+
+                progress.update(task, description=f"Deleting directory — {escape(str(label))}")
+                try:
+                    remove_tree(folder)
+                    results.append((label, "Directory", "deleted"))
+                except Exception as e:
+                    undeleted.append(folder.name)
+                    hints.append(held_folder_hint(e))
+                    results.append((label, "Directory", f"failed: {e}"))
+                try:
+                    # An entry stays as long as its agent has a config: in a folder of
+                    # the list, or in the one it names, when this was only a copy.
+                    left = {
+                        a.config.agent_id
+                        for _, others in folders for a in others if a.config and a.has_config
+                    }
+                    for agent in agents:
+                        if agent.config is None or agent.config.agent_id in left:
+                            continue
+                        entry = lookup_agent_registry(agent.config.agent_id) or {}
+                        home = entry.get("workspace_path")
+                        if not (home and _Found(Path(home), None).has_config):
+                            remove_agent_registry(agent.config.agent_id)
+                except Exception as e:
+                    registered.append(folder.name)
+                    results.append((label, "Registry entry", f"failed: {e}"))
+                progress.advance(task)
 
     log_file = cwd / "cinna.log"
     try:
@@ -4588,30 +4720,35 @@ def disconnect_all():
     summary.add_column("Result")
 
     for label, phase, result in results:
-        if "failed" in result or result == "kept":
-            result_styled = f"[red]{result}[/red]"
-        else:
-            result_styled = f"[green]{result}[/green]"
-        summary.add_row(label, phase, result_styled)
+        style = "red" if "failed" in result or result == "kept" else "green"
+        summary.add_row(escape(str(label)), phase, f"[{style}]{escape(result)}[/{style}]")
 
     console.console.print(summary)
     console.console.print()
     for name, reason in kept:
         console.console.print(f"[bold]{escape(name)}/[/bold]: {escape(reason)}", soft_wrap=True)
-    if not (kept or undeleted or registered):
+    if not (kept or undeleted or registered or unsearched):
         console.status("All agent workspaces cleaned up.")
         return
     problems = []
-    if kept:
+    active = [name for name, _ in kept if name not in changed]
+    if active:
         problems.append(
-            f"Kept, because the sync may still be active: {', '.join(n for n, _ in kept)}. "
+            f"Kept, because the sync may still be active: {', '.join(active)}. "
             "Deleting a folder that syncs deletes the files in the cloud agent too. Fix the "
             "reason above, then run 'cinna disconnect-all' again."
         )
+    if changed:
+        problems.append(
+            f"Kept, because its agents may have changed since the list: {', '.join(changed)}. "
+            "Run 'cinna disconnect-all' again to see them."
+        )
+    if unsearched:
+        problems.append(not_searched)
     if undeleted:
-        problems.append(f"Not deleted completely: {', '.join(undeleted)}. Delete the rest by hand.")
-        if hint:
-            problems.append(hint)
+        problems.append(f"Not deleted completely: {', '.join(undeleted)}.")
+        problems += filter(None, hints)
+        problems.append("No sync is left there, so you can delete the rest by hand.")
     if registered:
         problems.append(f"Deleted, but still in the registry: {', '.join(registered)}.")
     raise CinnaExit(EXIT_ERROR, "workspaces_kept", " ".join(problems))

@@ -158,14 +158,27 @@ def remove_tree(folder: Path, ignore_errors: bool = False) -> None:
     shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": retry})
 
 
+def is_link(path: str | os.PathLike) -> bool:
+    """Whether ``path`` is a symlink or, on Windows, a junction: what ``remove_tree``
+    removes without going into it."""
+    info = os.lstat(path)
+    return stat.S_ISLNK(info.st_mode) or (
+        # The test ``shutil`` makes; ``os.path.isjunction`` needs Python 3.12.
+        WINDOWS and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
+
+
 def held_folder_hint(error: Exception) -> str:
-    """What can keep the folder that ``remove_tree`` emptied but could not delete, or
-    ``""`` when ``error`` is another one. Only Windows has this error."""
+    """What can keep the folder that ``remove_tree`` emptied but could not delete, and
+    how to end that, or ``""`` when ``error`` is another one. Only Windows has this
+    error."""
     if getattr(error, "winerror", None) != 32 or not os.path.isdir(error.filename or ""):
         return ""
     return (
-        "An empty folder may still be the current folder of a program, such as a terminal "
-        "or the Mutagen daemon (end that one with 'mutagen daemon stop')."
+        f"The folder {error.filename} is empty, but a program still uses it as its current "
+        "folder: a terminal, or the Mutagen daemon if an older cinna version started it "
+        "there. Close the terminal, or run 'mutagen daemon stop' (the next cinna command "
+        "starts it again)."
     )
 
 

@@ -120,10 +120,14 @@ without re-cloning.
 - `cinna disconnect` (inside one agent dir) stops that agent's sync session,
   removes its registry row, and deletes `.cinna/` plus the CLI-generated files —
   but **preserves the user's `workspace/` files**.
-- `cinna disconnect-all` (from a parent dir) scans child folders for workspaces
-  (handling the nested layout), stops every sync session, **deletes the directories
-  entirely** and removes each registry row — a heavier, destructive cleanup behind a
-  typed confirmation. Use `cinna agent unsync` for an account-managed
+- `cinna disconnect-all` (from a parent dir) takes every child folder that is a workspace
+  or has one directly in it (the nested layout). It lists **every agent in there, at any
+  depth**, and after a typed confirmation stops their sync sessions, **deletes the
+  directories entirely** and removes the registry rows. A child folder whose agents are
+  all further down is left alone, and so is everything behind a symlink or junction.
+  From the root of an account workspace it therefore finds nothing in the nested layout;
+  run it in `agents/`. With an agent directly at `agents/<slug>/` it deletes the whole
+  `agents/` folder. Use `cinna agent unsync` for an account-managed
   child (see [Agent Management](../agent_management/agent_management.md)).
 
 ### Driven by another program — no terminal
@@ -168,8 +172,9 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
    version uv keeps the installed one. `doctor` and `account status` say this next to the upgrade command.
 4. `disconnect` and `disconnect-all` go on past a file that a program has open, and name
    it. `disconnect-all` cannot delete `cinna.log` while another cinna process writes it,
-   nor a folder that is the current folder of a program: it empties that one and says what
-   can hold it, such as a terminal or a Mutagen daemon that an older version started.
+   nor a folder that is the current folder of a program: it empties that one, names it and
+   says what can hold it, such as a terminal or a Mutagen daemon that an older version
+   started, and how to finish.
 
 ### Shell completion — `cinna completion`
 - `cinna completion --install` auto-detects the shell (or takes `bash|zsh|fish`)
@@ -201,8 +206,12 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
   live session deletes the files in the container too. When Mutagen can't stop the
   session, or another session covers the folder, both commands keep the folder,
   `.cinna/` and the registry row, say why and exit 1, so the command can be repeated.
-  `disconnect-all` goes on with the other agents and names what it kept. For a session of
+  `disconnect-all` goes on with the other folders and names what it kept. For a session of
   another agent or program it names the `mutagen sync terminate` command that ends it.
+- **`disconnect-all` keeps or deletes a folder as a whole.** One agent that can't be
+  stopped, a part that can't be searched for agents, or an agent that came after the list
+  keeps the folder with all its agents and their registry rows. The syncs that it had
+  ended by then start again with the next command that syncs.
 - **Without Mutagen its saved sessions decide.** No session for the agent or the folder:
   the teardown goes on. One, or files that can't be read: it is kept. A folder whose
   `.cinna/config.json` can't be read is judged by its path alone, as its agent is unknown.

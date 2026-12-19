@@ -118,6 +118,9 @@ Functions without a module name are in `src/cinna/platform_compat.py`.
 - **Delete folders with `remove_tree()`, not `shutil.rmtree()`.** git makes its objects
   read-only, and Windows then refuses to delete them; clones were left behind (seen in
   tests).
+- **Search what you delete as far as the delete goes.** `remove_tree()` does not go into
+  links, so use `is_link()`, which knows Windows junctions too. `Path.is_symlink()` and
+  `os.walk()` before Python 3.12 take a junction for a normal folder.
 - **Close your own files first.** `close_log()` in `src/cinna/logging.py` runs before a
   command deletes the folder with `cinna.log` in it.
 - **A file that cannot be deleted must not stop the rest.** Name it and go on, as

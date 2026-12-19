@@ -1,6 +1,7 @@
 """No folder, config or registry entry goes while a sync may still be alive: deleting a
 folder under a live session deletes the files in the agent's container."""
 
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from cinna import doctor, sync_session
+from cinna import doctor, sync_session, sync_state
 from cinna.config import (
     list_agent_registry,
     lookup_agent_registry,
@@ -20,6 +21,7 @@ from cinna.config import (
 from cinna.errors import CinnaExit, MutagenNotFoundError
 from cinna.main import cli
 from cinna.mutagen_names import may_have_session, session_name
+from cinna.platform_compat import WINDOWS
 
 DONE = "All agent workspaces cleaned up."
 
@@ -239,6 +241,238 @@ def test_a_taken_lock_keeps_the_folder_and_says_why(mutagen, agents, monkeypatch
     code, output = _run("disconnect-all")
     assert code == 1 and "Another cinna command is still working" in output
     assert _whole(agents / "one") and not (agents / "two").exists()
+
+
+# ─── several agents in one folder ──────────────────────────────────────────
+
+
+@pytest.fixture
+def shared(mutagen, agents, sample_config):
+    """``agents/`` from above: one folder with ``one``, ``two`` and, deeper, ``three``
+    in a clone inside ``node_modules``. Each has a session."""
+    deep = agents / "two" / "workspace" / "node_modules" / "clone" / "three"
+    _agent(deep, sample_config, "three")
+    for name, root in (("one", agents / "one"), ("two", agents / "two"), ("three", deep)):
+        mutagen.add(f"{name}-1234567", workspace_dir(root))
+    os.chdir(agents.parent)  # the fixture ``agents`` goes back
+    return agents
+
+
+def _agent(root: Path, config, name: str) -> None:
+    workspace_dir(root).mkdir(parents=True)
+    (workspace_dir(root) / "main.py").write_text("x", encoding="utf-8")
+    save_config(replace(config, agent_id=f"{name}-1234567", agent_name=name), root)
+    upsert_agent_registry(f"{name}-1234567", "https://p", "tok", root)
+
+
+def _ask(answer: str = "n") -> str:
+    result = CliRunner().invoke(cli, ["disconnect-all"], input=f"{answer}\n")
+    return result.output.partition("Are you sure?")[0]
+
+
+def test_every_agent_in_a_folder_is_listed_and_stopped(mutagen, shared):
+    listed = _ask()
+    assert "Found 3 workspaces" in listed
+    assert all(name in listed for name in ("one", "two", "three"))
+    assert len(mutagen.sessions) == 3 and shared.exists()  # the answer was no
+    code, output = _run("disconnect-all")
+    assert code == 0 and DONE in output
+    assert not shared.exists() and not mutagen.sessions and not list_agent_registry()
+
+
+@pytest.mark.parametrize("stuck", ["one", "two", "three"])
+def test_one_agent_that_cannot_be_stopped_keeps_the_whole_folder(
+    mutagen, shared, sample_config, stuck
+):
+    beside = shared.parent / "beside"
+    _agent(beside, sample_config, "four")
+    mutagen.refuse = {session_name(f"{stuck}-1234567")}
+    code, output = _run("disconnect-all")
+    assert code == 1 and DONE not in output
+    assert f"agents/: {stuck} (" in output and "the disk is full" in output
+    assert "Kept, because the sync may still be active: agents." in output
+    assert _whole(shared / "one") and _whole(shared / "two")
+    assert len(list_agent_registry()) == 3 and not beside.exists()
+    # In the order of their ids: one, three, two.
+    assert ("Already stopped: one" in output) == (stuck != "one")
+    assert ("Already stopped: one, three." in output) == (stuck == "two")
+
+
+def test_a_copy_of_an_agent_does_not_take_its_registry_entry(
+    mutagen, shared, sample_config, tmp_path
+):
+    far = tmp_path / "outside" / "a" / "far"  # too deep to be found
+    _agent(far, sample_config, "far")
+    shutil.copytree(far, shared / "one" / "backup" / "far")
+    code, output = _run("disconnect-all")
+    assert code == 0 and not shared.exists() and _whole(far)
+    assert [e["agent_id"] for e in list_agent_registry()] == ["far-1234567"]
+
+
+@pytest.mark.parametrize("agent_id", [None, 5, ""])
+def test_a_config_without_a_usable_id_is_judged_by_its_path(
+    mutagen, agents, sample_config, agent_id
+):
+    mutagen.add("other-9999999", agents.parent / "elsewhere")
+    save_config(replace(sample_config, agent_id=agent_id), agents / "one")
+    assert "unknown" in _ask()
+    assert _run("disconnect-all")[0] == 0 and not (agents / "one").exists()
+
+
+def test_the_locks_of_all_agents_are_held_in_one_order_until_the_files_are_gone(
+    mutagen, shared, monkeypatch
+):
+    from cinna import main
+
+    taken, real, remove = [], sync_session.locked, main.remove_tree
+
+    def locked(config):
+        if not sync_state._held.get(config.agent_id):
+            taken.append(config.agent_id)
+        return real(config)
+
+    def remove_tree(folder):
+        assert all(sync_state._held[f"{n}-1234567"] for n in ("one", "two", "three"))
+        assert not mutagen.sessions
+        remove(folder)
+
+    monkeypatch.setattr(sync_session, "locked", locked)
+    monkeypatch.setattr(main, "remove_tree", remove_tree)
+    assert _run("disconnect-all")[0] == 0
+    assert taken[:3] == ["one-1234567", "three-1234567", "two-1234567"]
+
+
+@pytest.mark.parametrize("session", [False, True])
+def test_an_unreadable_config_among_several(mutagen, shared, session):
+    (shared / "one" / ".cinna" / "config.json").write_text("{", encoding="utf-8")
+    if not session:
+        (mutagen.saved / mutagen.sessions.pop(0)["identifier"]).unlink()
+    assert "unknown" in _ask() and "Found 3 workspaces" in _ask()
+    code, output = _run("disconnect-all")
+    assert code == int(session) and shared.exists() == session
+    if session:
+        assert f"agents/: {Path('agents/one')}: Its .cinna/config.json can't be read" in output
+        assert "mutagen sync terminate sync_0" in output
+        assert _whole(shared / "two") and lookup_agent_registry("two-1234567")
+
+
+def test_a_session_of_no_listed_agent_keeps_the_folder(mutagen, shared):
+    mutagen.add("other-9999999", shared / "two" / "elsewhere", name="mine")
+    code, output = _run("disconnect-all")
+    assert code == 1 and "(mine)" in output and _whole(shared / "one") and _whole(shared / "two")
+
+
+def test_agents_that_are_only_deeper_are_left_alone(mutagen, agents, sample_config):
+    deep = agents / "clone" / "a" / "b"
+    _agent(deep, sample_config, "deep")
+    mutagen.add("deep-1234567", workspace_dir(deep))
+    code, output = _run("disconnect-all")
+    assert code == 0 and "deep" not in output and not (agents / "one").exists()
+    assert _whole(deep) and len(mutagen.sessions) == 1
+    code, output = _run("disconnect-all")
+    assert code == 0 and "No cinna workspaces found" in output and _whole(deep)
+
+
+def test_a_folder_that_cannot_be_searched_stays(mutagen, agents, monkeypatch):
+    closed = workspace_dir(agents / "one") / "closed"
+    closed.mkdir()
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path) == closed:
+            raise PermissionError(13, "no access", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    mutagen.add("one-1234567", workspace_dir(agents / "one"))
+    code, output = _run("disconnect-all")
+    assert code == 1 and DONE not in output and "no access" in output
+    assert "can't be searched: one." in output
+    assert _whole(agents / "one") and lookup_agent_registry("one-1234567")
+    assert len(mutagen.sessions) == 1 and not (agents / "two").exists()
+
+
+def _link(link: Path, target: Path) -> None:
+    """What every user can create: a junction on Windows, else a symlink."""
+    if WINDOWS:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_links_are_not_followed(mutagen, agents, tmp_path, sample_config):
+    outside = tmp_path / "outside"
+    _agent(outside / "far", sample_config, "far")
+    mutagen.add("far-1234567", workspace_dir(outside / "far"))
+    _link(workspace_dir(agents / "one") / "link", outside)
+    _link(workspace_dir(agents / "one") / "loop", agents / "one")
+    _link(agents / "linked", outside / "far")
+    (agents / "holds-a-link").mkdir()
+    _link(agents / "holds-a-link" / "far", outside / "far")
+    assert "Found 2 workspaces" in _ask()
+    code, output = _run("disconnect-all")
+    assert code == 0, output
+    assert _whole(outside / "far") and len(mutagen.sessions) == 1
+    assert (agents / "holds-a-link").exists() and not (agents / "one").exists()
+
+
+def test_an_agent_that_came_after_the_list_keeps_the_folder(
+    mutagen, agents, sample_config, monkeypatch
+):
+    from cinna import console
+
+    def confirm(*_a, **_k):
+        _agent(workspace_dir(agents / "one") / "new", sample_config, "new")
+        return True
+
+    monkeypatch.setattr(console, "confirm", confirm)
+    code, output = _run("disconnect-all")
+    assert code == 1 and "not the ones listed above any more" in output
+    assert "changed since the list: one." in output and "may still be active" not in output
+    assert _whole(agents / "one") and not (agents / "two").exists()
+
+
+def test_a_half_deleted_folder_keeps_the_entries_of_agents_with_a_config(
+    mutagen, shared, monkeypatch
+):
+    from cinna import main
+
+    def remove_tree(folder):
+        shutil.rmtree(folder / "one")
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(main, "remove_tree", remove_tree)
+    code, output = _run("disconnect-all")
+    assert code == 1 and "Not deleted completely: agents." in output
+    assert [e["agent_id"] for e in list_agent_registry()] == ["three-1234567", "two-1234567"]
+
+
+@pytest.mark.parametrize("flat", [False, True])
+def test_in_an_account_workspace(mutagen, agents, sample_config, monkeypatch, flat):
+    """``agents/<slug>/<slug>/`` is too deep to be found from the account's root; with a
+    flat ``agents/<slug>/`` the whole ``agents/`` goes. The account itself never does."""
+    account = agents.parent / "account"
+    (account / ".cinna").mkdir(parents=True)
+    (account / ".cinna" / "account.json").write_text("{}", encoding="utf-8")
+    (account / "context").mkdir()
+    _agent(account / "agents" / "a" / "a", sample_config, "a")
+    _agent(account / "agents" / "b" / "b", sample_config, "b")
+    if flat:
+        _agent(account / "agents" / "c", sample_config, "c")
+    monkeypatch.chdir(account)
+    if flat:
+        assert "Found 3 workspaces" in _ask()
+    code, output = _run("disconnect-all")
+    assert code == 0 and (account / "agents").exists() != flat
+    assert (DONE in output) == flat
+    if not flat:
+        monkeypatch.chdir(account / "agents")
+        assert "Found 2 workspaces" in _ask()
+        code, output = _run("disconnect-all")
+        assert code == 0 and DONE in output and not list((account / "agents").iterdir())
+    assert (account / ".cinna" / "account.json").exists() and (account / "context").exists()
 
 
 # ─── disconnect, doctor ────────────────────────────────────────────────────

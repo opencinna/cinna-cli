@@ -199,10 +199,16 @@ package version.
   entry in `GENERATED_WORKSPACE_FILES` plus the dynamically discovered
   `context.list_synced_prompt_refs()`; never touches user `workspace/` files,
   the sync session, or the registry (the caller owns those).
-- `src/cinna/main.py:disconnect_all()` — walks cwd children (direct or one level
-  down for the nested layout); per agent, under its session lock:
-  `sync_session.end_session(config, folder)`, `remove_tree()` of the top-level dir, then
-  `remove_agent_registry()`. Ends with the error `workspaces_kept` when a folder stayed.
+- `src/cinna/main.py:disconnect_all()` — `_is_agent_folder()` picks the cwd children (an
+  agent in it or one level down), `_found_in()` lists every agent in each. Per child,
+  under the session locks of all its agents, taken in the order of their ids:
+  `_found_in()` again, `sync_session.end_session()` for each agent and then for the child,
+  `remove_tree()`, and `remove_agent_registry()` for each agent without a config left,
+  also not in the folder its registry row names (the deleted one can be a copy).
+  Ends with the error `workspaces_kept` when a folder stayed.
+- `_found_in()` is not `account.py:_iter_agent_dirs()`: that one skips big folders and
+  what it can't list, this one must find whatever `remove_tree()` would delete. It skips
+  only what `platform_compat.is_link()` says is a symlink or junction.
 
 ### Completion
 - `src/cinna/main.py:completion()` — runs `cinna` with `_CINNA_COMPLETE=<shell>_source`

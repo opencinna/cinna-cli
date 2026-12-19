@@ -760,7 +760,7 @@ Stop sync, remove `.cinna/` config and generated files (`CLAUDE.md`, `BUILDING_A
 
 ### `cinna disconnect-all`
 
-Scan the current directory for every cinna workspace (directories containing `.cinna/config.json`), stop each sync session, and delete the directories entirely. Prompts for confirmation and prints a summary of what was removed. A directory whose sync can't be stopped for certain is kept, because deleting it would delete the files in the cloud agent too: the command names it, says why, and exits with 1. Directories without a sync session are deleted also when Mutagen is missing.
+Delete every subdirectory of the current directory that is a cinna workspace (contains `.cinna/config.json`) or has one directly in it. Before the confirmation it lists every agent in these directories, at any depth. It then stops their sync sessions, deletes the directories entirely and prints a summary. A directory in which one sync can't be stopped for certain is kept as a whole, because deleting it would delete the files in the cloud agent too: the command names it, says why, and exits with 1. The same goes for a directory with a part that can't be searched. Symlinks are not followed. Directories without a sync session are deleted also when Mutagen is missing.
 
 ### `cinna completion [SHELL] [--install]`
 
