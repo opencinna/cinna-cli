@@ -4550,11 +4550,12 @@ def disconnect_all():
                     progress.advance(task)
             except Exception as e:
                 if phase == "Sync":
-                    reason = (
-                        e.format_message()
-                        if isinstance(e, click.ClickException)
-                        else f"{type(e).__name__}: {e}"
-                    )
+                    if isinstance(e, click.ClickException):
+                        reason = e.format_message()
+                    elif isinstance(e, TimeoutError):
+                        reason = "Another cinna command is still working on this agent."
+                    else:
+                        reason = f"{type(e).__name__}: {e}"
                     if config is None:
                         reason = f"Its .cinna/config.json can't be read. {reason}"
                     kept.append((ws_dir.name, reason))

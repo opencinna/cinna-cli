@@ -41,7 +41,8 @@ classified:
 
 - **Workspace folder deleted** (`stale_folder`) — the entry's `workspace_path` is
   missing or its `.cinna/config.json` is gone. The entry is removed, plus any
-  leftover session with it; if that session can't be ended, the entry stays. Covers a deleted folder with *or* without a lingering
+  leftover session with it; if that session can't be ended, the entry stays and
+  doctor exits 1. Covers a deleted folder with *or* without a lingering
   session.
 - **Session halted, local root deleted** (`zombie_session`) — the agent dir is
   intact but its `workspace/` root was deleted out from under a live session

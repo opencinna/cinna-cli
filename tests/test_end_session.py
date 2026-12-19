@@ -141,7 +141,7 @@ def test_a_session_of_another_name_over_the_folder_keeps_it(mutagen, agents, whe
     folder = {"above": agents.parent, "same": one, "inside": one / "workspace" / "sub"}[where]
     mutagen.add("other-9999999", folder, name="mine")
     code, output = _run("disconnect-all")
-    assert code == 1 and "mine, sync_0" in output and DONE not in output
+    assert code == 1 and "(mine). To end it: mutagen sync terminate sync_0" in output and DONE not in output
     assert _whole(one) and len(mutagen.sessions) == 1
     assert (agents / "two").exists() == (where == "above")
 
@@ -209,6 +209,20 @@ def test_a_folder_that_cannot_be_deleted_is_not_called_clean(mutagen, agents, mo
     assert lookup_agent_registry("one-1234567") and not (agents / "two").exists()
 
 
+def test_a_taken_lock_keeps_the_folder_and_says_why(mutagen, agents, monkeypatch):
+    real = sync_session.locked
+
+    def locked(config):
+        if config.agent_id == "one-1234567":
+            raise TimeoutError(config.agent_id)
+        return real(config)
+
+    monkeypatch.setattr(sync_session, "locked", locked)
+    code, output = _run("disconnect-all")
+    assert code == 1 and "Another cinna command is still working" in output
+    assert _whole(agents / "one") and not (agents / "two").exists()
+
+
 # ─── disconnect, doctor ────────────────────────────────────────────────────
 
 
@@ -240,6 +254,18 @@ def test_doctor_keeps_the_entry_of_a_session_it_could_not_end(
     mutagen.refuse = set()
     fix()
     assert lookup_agent_registry("ghost-1234567") is None and not mutagen.sessions
+
+
+def test_doctor_exits_1_when_it_kept_an_entry(mutagen, sample_config, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "_cli_version_findings", lambda _entries: [])
+    upsert_agent_registry("ghost-1234567", "https://p", "tok", tmp_path / "gone")
+    mutagen.add("ghost-1234567", tmp_path / "gone" / "workspace")
+    mutagen.refuse = {"sync_0", session_name("ghost-1234567")}
+    code, output = _run("doctor", "--yes")
+    assert code == 1 and "The registry entry stays" in output
+    assert lookup_agent_registry("ghost-1234567")
+    mutagen.refuse = set()
+    assert _run("doctor", "--yes")[0] == 0 and not list_agent_registry()
 
 
 # ─── end_session, may_have_session ─────────────────────────────────────────

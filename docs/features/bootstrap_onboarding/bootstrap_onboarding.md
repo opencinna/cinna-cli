@@ -199,7 +199,8 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
   live session deletes the files in the container too. When Mutagen can't stop the
   session, or another session covers the folder, both commands keep the folder,
   `.cinna/` and the registry row, say why and exit 1, so the command can be repeated.
-  `disconnect-all` goes on with the other agents and names what it kept.
+  `disconnect-all` goes on with the other agents and names what it kept. For a session of
+  another agent or program it names the `mutagen sync terminate` command that ends it.
 - **Without Mutagen its saved sessions decide.** No session for the agent or the folder:
   the teardown goes on. One, or files that can't be read: it is kept. A folder whose
   `.cinna/config.json` can't be read is judged by its path alone, as its agent is unknown.

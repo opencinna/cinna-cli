@@ -57,7 +57,7 @@ import click
 from cinna import console
 from cinna import leftover_credentials
 from cinna import sync_scope, sync_session
-from cinna.errors import MutagenNotFoundError
+from cinna.errors import EXIT_ERROR, CinnaExit, MutagenNotFoundError
 from cinna.platform_compat import upgrade_hint
 from cinna.config import (
     CONFIG_DIR,
@@ -670,12 +670,16 @@ def _print_sessions_table(infos: list[SessionInfo], title: str) -> None:
 
 
 def _apply_step(
-    findings: list[Finding], prompt: str, yes: bool, skip_message: str
+    findings: list[Finding],
+    prompt: str,
+    yes: bool,
+    skip_message: str,
+    failed: list[Finding] | None = None,
 ) -> int:
     """Confirm (default Yes), then apply a group of actionable findings.
 
     Returns the number applied. ``--yes`` skips the prompt; declining prints
-    ``skip_message`` and applies nothing.
+    ``skip_message`` and applies nothing. What could not be applied goes to ``failed``.
     """
     if not findings:
         return 0
@@ -689,6 +693,8 @@ def _apply_step(
             applied += 1
         except Exception as exc:
             console.error(f"{f.label}: {exc}")
+            if failed is not None:
+                failed.append(f)
     return applied
 
 
@@ -862,6 +868,7 @@ def _report_and_repair(
 
     applied = 0
     terminated = 0
+    failed: list[Finding] = []
 
     # Step 1 — delete stalled sessions / stale registry state.
     applied += _apply_step(
@@ -869,6 +876,7 @@ def _report_and_repair(
         f"Delete {len(stalled)} stalled session(s)?",
         yes,
         skip_message="No stalled sessions deleted.",
+        failed=failed,
     )
 
     # Then replace sessions without the ignore list. They are not in ``active``,
@@ -921,3 +929,10 @@ def _report_and_repair(
         console.status(f"doctor applied {applied} fix(es).")
     if terminated:
         console.status(f"doctor terminated {terminated} session(s).")
+    kept = [f.label for f in failed if f.category == "stale_folder"]
+    if kept and not mutagen_missing:  # that error comes last, with the same exit code
+        raise CinnaExit(
+            EXIT_ERROR, "session_active",
+            f"The registry entry stays, because the sync may still be active: {', '.join(kept)}. "
+            "Fix the reason above, then run 'cinna doctor' again.",
+        )

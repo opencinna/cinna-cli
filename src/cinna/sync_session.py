@@ -1435,11 +1435,12 @@ def end_session(config: CinnaConfig | None, folder: Path | None = None) -> None:
     if folder is not None:
         left = sessions_carrying(agent, folder, sessions, lambda _p: False, folder)
     if left:
-        names = ", ".join(f"{s.get('name') or 'no name'}, {s.get('identifier', '?')}" for s in left)
+        names = ", ".join(s.get("name") or "no name" for s in left)
+        ids = " ".join(s.get("identifier", "?") for s in left)
         raise CinnaExit(
             EXIT_ERROR, "session_active",
-            f"Nothing was deleted: a sync session still covers it ({names}). 'cinna doctor' "
-            "ends sessions of cinna, 'mutagen sync terminate' any other.",
+            f"Nothing was deleted: a sync session still covers it ({names}). "
+            f"To end it: mutagen sync terminate {ids}",
         )
 
 
