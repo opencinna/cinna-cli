@@ -105,12 +105,15 @@ def _line(message: str) -> None:
 # ── Manifest ────────────────────────────────────────────────────────────────
 
 
-def load_manifest(source: Path) -> dict:
+def load_manifest(source: Path, *, allow_bom: bool = False) -> dict:
     """Read and validate ``<source>/cinna-agent.json``.
 
     Validates the same pragmatic subset ``kit.py validate`` checks (required
     keys, types, slug shape, schedule/credential shape). Unknown keys are kept
     untouched so a newer kit round-trips through an older CLI.
+
+    ``allow_bom`` is for the import, which writes the file again without it. A
+    caller that passes the file on as it is leaves it off: others can't read a BOM.
     """
     path = source / MANIFEST_FILENAME
     if not path.is_file():
@@ -120,8 +123,11 @@ def load_manifest(source: Path) -> dict:
             f"agent folder (the one holding {MANIFEST_FILENAME}), or scaffold "
             f"one with 'python3 .cinna-kit/tools/kit.py new <slug>'."
         )
+    text = path.read_text(encoding="utf-8")
+    if allow_bom:
+        text = text.lstrip("\ufeff")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise click.ClickException(f"{path} is not valid JSON: {exc}")
     if not isinstance(data, dict):
@@ -751,7 +757,7 @@ def run_agent_import(
 
     # [1/9] Manifest + copy plan (pure local work — also the whole of --dry-run)
     console.step(1, TOTAL_STEPS, f"Reading {MANIFEST_FILENAME}...")
-    manifest = load_manifest(source)
+    manifest = load_manifest(source, allow_bom=True)
     contract_reason = assert_contract_compatible(manifest)
     slug = manifest["slug"]
     agent_name = name or manifest["name"]

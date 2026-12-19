@@ -793,3 +793,20 @@ def test_request_file_body_json_stdin_that_is_not_utf8_is_a_usage_error(runner, 
     assert result.exit_code == 2
     assert "not valid UTF-8" in out(result)
     conn_client.file_capability_request.assert_not_called()
+
+
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf", b"\xef\xbb\xbf" * 2], ids=["none", "one", "two"])
+def test_request_file_json_files_with_a_bom(runner, conn_client, tmp_path, bom):
+    conn_client.file_capability_request.return_value = {"id": "req-1", "title": "T", "status": "new"}
+    endpoint = {"method": "GET", "path": "/é"}
+    body = {"title": "é ✓", "need": "N", "proposed_endpoint": endpoint}
+    (tmp_path / "body.json").write_bytes(bom + json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    (tmp_path / "endpoint.json").write_bytes(bom + json.dumps(endpoint, ensure_ascii=False).encode("utf-8"))
+    command = ["agent-api", "request", "file", "Hello Testing Agent", CRED_ID]
+    for args in (
+        ["--body-json", str(tmp_path / "body.json")],
+        ["--title", "é ✓", "--need", "N", "--proposed-endpoint-json", str(tmp_path / "endpoint.json")],
+    ):
+        result = runner.invoke(cli, [*command, *args])
+        assert result.exit_code == 0, out(result)
+        assert conn_client.file_capability_request.call_args.args[2] == body

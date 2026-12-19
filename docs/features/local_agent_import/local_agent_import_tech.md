@@ -68,6 +68,9 @@ pragmatic subset `kit.py validate` checks:
 - `schema_version` ≤ `SUPPORTED_SCHEMA_VERSION` (1) — a newer manifest is
   **refused**, never partially read.
 - `slug` matches `^[a-z0-9][a-z0-9-]{1,62}$` **and** equals the folder name.
+- A BOM at the start, which Windows tools often write, is accepted (`allow_bom`). The
+  import then writes the file again without it. `library share` passes the file on as it
+  is, so it still refuses a BOM: the other readers of a manifest can't read one.
 - `name` present, ≤ 255 chars; `description` a string when present.
 - `prompts` an object; `example_prompts` a list of strings.
 - Each credential has a non-empty `name` and `type`, and a `service_uri`
@@ -388,7 +391,7 @@ failure warns and yields no file rather than aborting the import.
   the same defect the sibling-file ruling removed, one step later. A write that
   would produce identical bytes is skipped rather than made, so the hash moves
   only when the folder genuinely changed (a manifest that was not canonically
-  serialised moves it exactly once, and the run says `Normalized`).
+  serialised, or has a BOM, moves it exactly once, and the run says `Normalized`).
 - **Record** — `record_publication()` writes only `publications.json`, and only
   when `_push_workspace()` returned `True` (session flushed, zero conflicts).
   `publications.json` is in `cloud_import_excludes`, so recording a publication

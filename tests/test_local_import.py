@@ -15,6 +15,7 @@ from cinna.errors import PlatformError
 from cinna.local_import import (
     DEFAULT_EXCLUDE,
     assert_no_secrets,
+    export_content_hash,
     load_export_contract,
     is_excluded,
     load_manifest,
@@ -1689,3 +1690,62 @@ def test_import_hint_without_a_slot_leaves_out_service_uri(
     client.create_credential.assert_not_called()
     assert "cinna agent-api access issue <producer> --to me (local)" in result.output
     assert "--service-uri" not in result.output
+
+
+# --- a manifest with a BOM, as Windows tools often write it ----------------
+
+
+def manifest_with_bom(src: Path, line_end: str = "\n") -> tuple[Path, bytes, str]:
+    """Put a BOM before the manifest; returns its path, its bytes and the text without it."""
+    path = src / "cinna-agent.json"
+    text = kit_contract.serialise(json.loads(path.read_text(encoding="utf-8")))
+    data = b"\xef\xbb\xbf" + text.replace("\n", line_end).encode("utf-8")
+    path.write_bytes(data)
+    return path, data, text
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["lf", "crlf"])
+@patch("cinna.local_import.sync_session")
+@patch("cinna.local_import.AccountClient")
+def test_import_takes_a_manifest_with_a_bom_and_writes_it_without(
+    mock_client_cls, mock_sync, line_end, runner, account_root, tmp_path, monkeypatch
+):
+    make_kit(tmp_path)
+    src = make_local_agent(tmp_path)
+    document = json.loads((src / "cinna-agent.json").read_text(encoding="utf-8"))
+    del document["cloud"]
+    (src / "cinna-agent.json").write_text(json.dumps(document), encoding="utf-8")
+    path, _, text = manifest_with_bom(src, line_end)
+    ws = make_child_workspace(account_root)
+    wire_client(mock_client_cls)
+    wire_sync(mock_sync)
+    monkeypatch.chdir(account_root)
+
+    result = runner.invoke(cli, ["agent", "import", str(src), "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "Normalized cinna-agent.json" in " ".join(result.output.split())
+    assert path.read_bytes() == text.encode("utf-8")
+    assert (ws / "workspace" / "cinna-agent.json").read_bytes() == text.encode("utf-8")
+
+    # The recorded hash is the one of the same folder without a BOM.
+    contract = load_export_contract(src)
+    files = plan_copy(src, contract.patterns, contract.secret_rules)
+    [entry] = kit_contract.read_publications(src)
+    assert entry["content_hash"] == export_content_hash(src, files, contract)
+
+
+@patch("cinna.local_import.AccountClient")
+def test_dry_run_leaves_a_manifest_with_a_bom_as_it_is(
+    mock_client_cls, runner, account_root, tmp_path, monkeypatch
+):
+    path, data, _ = manifest_with_bom(make_local_agent(tmp_path))
+    monkeypatch.chdir(account_root)
+    result = runner.invoke(cli, ["agent", "import", str(path.parent), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert path.read_bytes() == data
+
+
+def test_a_manifest_that_is_passed_on_as_it_is_may_not_have_a_bom(tmp_path):
+    path, _, _ = manifest_with_bom(make_local_agent(tmp_path))
+    with pytest.raises(click.ClickException, match="BOM"):
+        load_manifest(path.parent)

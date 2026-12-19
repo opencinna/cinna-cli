@@ -297,9 +297,12 @@ def run_connection_spec(agent_ref: str, connection_ref: str, output: str | None)
 
 
 def _read_json_source(source: str, flag: str):
-    """``FILE`` or ``-`` (stdin) → parsed JSON."""
+    """``FILE`` or ``-`` (stdin) → parsed JSON, with or without a BOM at the start."""
     try:
-        text = read_stdin_text() if source == "-" else Path(source).read_text(encoding="utf-8")
+        if source == "-":
+            text = read_stdin_text()
+        else:
+            text = Path(source).read_text(encoding="utf-8").lstrip("\ufeff")
     except OSError as exc:
         raise click.UsageError(f"{flag}: cannot read {source}: {exc}")
     except (StdinNotUtf8, UnicodeDecodeError) as exc:
