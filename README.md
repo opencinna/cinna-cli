@@ -44,7 +44,7 @@ Live sync, `cinna exec` and the other commands run natively on Windows 11 x64.
 3. Add that folder to PATH, or set `CINNA_MUTAGEN_BIN` to the full path of `mutagen.exe`.
 4. For `cinna git` and the team library, install [Git for Windows](https://git-scm.com/downloads/win). Live sync does not need it.
 
-The command from the platform UI (`curl … | python3 -`) is for macOS and Linux: PowerShell 5.1 does not run it. Give it to cinna in quotes instead: `cinna setup "curl … | python3 -"`.
+The command from the platform UI (`curl … | python3 -`) is for macOS and Linux: PowerShell 5.1 does not run it. Give it to cinna in quotes instead: `cinna setup "curl … | python3 -"` for an agent, `cinna account setup "curl … | python3 -"` for an account (its address has `/account/` in it).
 
 **Upgrade**
 

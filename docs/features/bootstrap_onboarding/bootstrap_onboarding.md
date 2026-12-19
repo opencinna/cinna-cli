@@ -158,7 +158,8 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
    a newer Python can lack a ready-made `pywin32`, which `mcp` needs.
 2. When Mutagen is missing or has the wrong version, `setup` names the zip of the pinned
    version and says where to put it. PowerShell 5.1 does not run `curl … | python3 -`;
-   `cinna setup` takes that whole command in quotes.
+   `cinna setup` takes that whole command in quotes, and `cinna account setup` the one
+   for an account.
 3. Before an upgrade, stop every cinna process: `cinna dev`, the MCP server in Claude Code
    or opencode, and the tunnels, with `mutagen daemon stop`. Files in use cannot be
    replaced, and an upgrade that stops halfway breaks the install. Installing again
