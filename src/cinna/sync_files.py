@@ -437,6 +437,7 @@ def free_space(config: CinnaConfig, root: Path) -> dict:
     if not ws.is_dir():
         raise CinnaExit(EXIT_ERROR, "workspace_missing", f"{ws} does not exist.")
     with sync_session.locked(config):
+        sync_session.require_connected(config, root)
         if has_saved_session(config.agent_id):
             # Brings an older session onto the current scope first.
             sync_session.ensure_session(config, root)

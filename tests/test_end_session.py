@@ -209,7 +209,28 @@ def test_a_folder_that_cannot_be_deleted_is_not_called_clean(mutagen, agents, mo
     code, output = _run("disconnect-all")
     assert code == 1 and DONE not in output and "Not deleted completely: one." in output
     assert "daemon" not in output  # no guess at another reason
-    assert lookup_agent_registry("one-1234567") and not (agents / "two").exists()
+    assert not (agents / "two").exists()
+    # Not connected any more: a command that waited must not sync what is left.
+    assert (agents / "one" / "workspace" / "main.py").exists()
+    assert not (agents / "one" / ".cinna").exists() and not lookup_agent_registry("one-1234567")
+
+
+def test_a_config_that_cannot_be_deleted_keeps_the_folder(mutagen, agents, monkeypatch):
+    from cinna import bootstrap, platform_compat
+
+    real = bootstrap.remove_tree
+
+    def remove(path, **kw):
+        if path.parent.name != "one":
+            real(path, **kw)
+
+    monkeypatch.setattr(bootstrap, "remove_tree", remove)
+    monkeypatch.setattr(platform_compat, "WINDOWS", False)  # no waiting
+    code, output = _run("disconnect-all")
+    assert code == 1 and DONE not in output and "The folder is still connected" in output
+    assert "by hand" not in output
+    assert _whole(agents / "one") and lookup_agent_registry("one-1234567")
+    assert not (agents / "two").exists()
 
 
 def test_a_registry_that_cannot_be_written_is_not_called_undeleted(mutagen, agents, monkeypatch):
@@ -434,9 +455,7 @@ def test_an_agent_that_came_after_the_list_keeps_the_folder(
     assert _whole(agents / "one") and not (agents / "two").exists()
 
 
-def test_a_half_deleted_folder_keeps_the_entries_of_agents_with_a_config(
-    mutagen, shared, monkeypatch
-):
+def test_a_half_deleted_folder_has_no_connected_agents(mutagen, shared, monkeypatch):
     from cinna import main
 
     def remove_tree(folder):
@@ -446,7 +465,23 @@ def test_a_half_deleted_folder_keeps_the_entries_of_agents_with_a_config(
     monkeypatch.setattr(main, "remove_tree", remove_tree)
     code, output = _run("disconnect-all")
     assert code == 1 and "Not deleted completely: agents." in output
-    assert [e["agent_id"] for e in list_agent_registry()] == ["three-1234567", "two-1234567"]
+    assert list_agent_registry() == []
+
+
+def test_the_entries_of_agents_that_still_have_a_config_stay(mutagen, shared, monkeypatch):
+    from cinna import bootstrap, platform_compat
+
+    real = bootstrap.remove_tree
+
+    def remove(path, **kw):
+        if path.parent.name != "two":
+            real(path, **kw)
+
+    monkeypatch.setattr(bootstrap, "remove_tree", remove)
+    monkeypatch.setattr(platform_compat, "WINDOWS", False)  # no waiting
+    code, output = _run("disconnect-all")
+    assert code == 1 and "The folder is still connected" in output
+    assert [e["agent_id"] for e in list_agent_registry()] == ["two-1234567"]
 
 
 @pytest.mark.parametrize("flat", [False, True])

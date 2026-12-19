@@ -64,6 +64,7 @@ def world(monkeypatch, sample_config, workspace_root):
     remote.mkdir()
     core = FakeCore(base)
     sample_config.platform_url = core.url
+    save_config(sample_config, workspace_root)  # the URL comes from the folder's config
     monkeypatch.setattr(sync_session, "wake", core.wake)
     real_run = sync_session._run_mutagen
 

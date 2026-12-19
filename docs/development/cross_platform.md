@@ -103,6 +103,11 @@ Functions without a module name are in `src/cinna/platform_compat.py`.
 - **Read, change and write shared state as one step under the lock.** See
   `_registry_change()` in `src/cinna/config.py`. Two commands that each wrote a correct
   file lost entries of each other (seen in tests).
+- **What was read before waiting for a lock is old.** Check it again under the lock, and
+  keep the lock until a removal is complete. A command that waited while the folder was
+  disconnected synced it again, and deleting the folder then deleted the files in the
+  container (seen in tests). See `require_connected()` and `locked_to_remove()` in
+  `src/cinna/sync_session.py`.
 - **A file that cannot be read is not an empty file.** Only `FileNotFoundError` means
   empty. `agents.json` counted as empty while another process had it open, and the next
   write dropped every other agent's token (seen in tests). Now it is `RegistryError`.

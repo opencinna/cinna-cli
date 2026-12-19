@@ -4437,15 +4437,15 @@ def disconnect():
     if not console.confirm("Continue?"):
         raise click.Abort()
 
-    # Raises while a session may be left: without the config nobody would end it, and
-    # deleting the folder later would empty the container.
-    sync_session.end_session(config)
-
-    remove_agent_registry(config.agent_id)
-
     from cinna.bootstrap import remove_workspace_artifacts
 
-    remove_workspace_artifacts(root)
+    with sync_session.locked_to_remove(config):
+        sync_session.require_connected(config, root)
+        # Raises while a session may be left: without the config nobody would end it, and
+        # deleting the folder later would empty the container.
+        sync_session.end_session(config)
+        remove_agent_registry(config.agent_id)
+        remove_workspace_artifacts(root)
 
     console.status("Disconnected. Workspace files preserved.")
 
@@ -4531,6 +4531,8 @@ def disconnect_all():
     from rich.panel import Panel
     from rich.table import Table
     from rich.text import Text
+
+    from cinna.bootstrap import remove_config_dir
 
     cwd = Path.cwd()
     folders: list[tuple[Path, list[_Found]]] = []
@@ -4682,12 +4684,21 @@ def disconnect_all():
 
                 progress.update(task, description=f"Deleting directory — {escape(str(label))}")
                 try:
-                    remove_tree(folder)
-                    results.append((label, "Directory", "deleted"))
-                except Exception as e:
-                    undeleted.append(folder.name)
-                    hints.append(held_folder_hint(e))
-                    results.append((label, "Directory", f"failed: {e}"))
+                    # First, as a file in use can stop the rest: a command that waits
+                    # for the lock would sync what is left.
+                    for agent in agents:
+                        remove_config_dir(agent.folder)
+                except CinnaExit as e:
+                    kept.append((folder.name, e.format_message()))
+                    results.append((label, "Directory", "kept"))
+                else:
+                    try:
+                        remove_tree(folder)
+                        results.append((label, "Directory", "deleted"))
+                    except Exception as e:
+                        undeleted.append(folder.name)
+                        hints.append(held_folder_hint(e))
+                        results.append((label, "Directory", f"failed: {e}"))
                 try:
                     # An entry stays as long as its agent has a config: in a folder of
                     # the list, or in the one it names, when this was only a copy.

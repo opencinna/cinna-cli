@@ -58,7 +58,9 @@ The group/subgroup objects are `src/cinna/main.py:agent()` and
      `persist_config()` → `bootstrap.provision_workspace()` (Mutagen / clone /
      context files) → `bootstrap._maybe_autolink()` (git link if versioned).
 - `src/cinna/account.py:run_agent_unsync()` — teardown:
-  `resolve_child_workspace()` → confirm → `sync_session.end_session()` →
+  `resolve_child_workspace()` → confirm → under `sync_session.locked_to_remove()`:
+  `require_connected()` → `end_session()` (with `--delete-files`
+  `sync_files.detach_synced()`) →
   `AccountClient.revoke_child_token()` (best-effort) →
   `remove_agent_registry()` → `bootstrap.remove_workspace_artifacts()`.
 - `src/cinna/account.py:run_agent_create()` — `AccountClient.create_agent(name,

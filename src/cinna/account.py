@@ -1755,49 +1755,51 @@ def run_agent_unsync(agent_ref: str, delete_files: bool = False, yes: bool = Fal
         if not console.confirm("Continue?"):
             raise click.Abort()
 
-    kept: list[str] = []
     if delete_files:
         from cinna import sync_files
 
         clone = clone_root(config, child_root)
-        # The lock keeps another command from creating a session in between.
-        with sync_session.locked(config):
+    kept: list[str] = []
+    with sync_session.locked_to_remove(config):
+        sync_session.require_connected(config, child_root)
+        if delete_files:
             with console.spinner("Syncing local changes first..."):
                 sync_files.detach_synced(config, child_root, clone)
             if workspace_dir(child_root).is_dir():
                 remove_tree(workspace_dir(child_root))
-    else:
-        # Raises while a session may be left: without the config nobody would end it,
-        # and deleting the folder later would empty the container.
-        sync_session.end_session(config)
+        else:
+            # Raises while a session may be left: without the config nobody would end it,
+            # and deleting the folder later would empty the container.
+            sync_session.end_session(config)
 
-    if config.cli_token_id:
-        # Revoke the minted child token via the account-scoped endpoint
-        # (DELETE /account/tokens/children/{id}, authenticated by the account
-        # token). Idempotent server-side; failures (network, 404 for
-        # workspaces predating provenance tracking) degrade gracefully —
-        # local teardown proceeds regardless.
-        try:
-            with AccountClient(account_cfg) as client:
-                client.revoke_child_token(config.cli_token_id)
-            console.status("Child token revoked on the platform.")
-        except Exception as exc:
-            msg = exc.format_message() if isinstance(exc, click.ClickException) else exc
-            console.warn(f"Server-side token revoke failed: {msg}")
+        if config.cli_token_id:
+            # Revoke the minted child token via the account-scoped endpoint
+            # (DELETE /account/tokens/children/{id}, authenticated by the account
+            # token). Idempotent server-side; failures (network, 404 for
+            # workspaces predating provenance tracking) degrade gracefully —
+            # local teardown proceeds regardless.
+            try:
+                with AccountClient(account_cfg) as client:
+                    client.revoke_child_token(config.cli_token_id)
+                console.status("Child token revoked on the platform.")
+            except Exception as exc:
+                msg = exc.format_message() if isinstance(exc, click.ClickException) else exc
+                console.warn(f"Server-side token revoke failed: {msg}")
+                console.warn(
+                    "The token will expire on its own, or revoke it from the "
+                    "agent's Integrations tab / the account session in Settings."
+                )
+        else:
             console.warn(
-                "The token will expire on its own, or revoke it from the "
-                "agent's Integrations tab / the account session in Settings."
+                "No stored token id for this workspace — skipping server-side revoke."
             )
-    else:
-        console.warn(
-            "No stored token id for this workspace — skipping server-side revoke."
-        )
 
-    remove_agent_registry(config.agent_id)
-    remove_workspace_artifacts(child_root)
+        remove_agent_registry(config.agent_id)
+        remove_workspace_artifacts(child_root)
+        if delete_files:
+            kept = sync_files.delete_local_copy(child_root, clone)
 
     if delete_files:
-        kept = sync_files.delete_local_copy(child_root, clone)
         console.status(f"Unsynced {config.agent_name} and removed the local copy.")
         if kept:
             console.warn(f"Kept in {child_root}: {', '.join(kept)}")

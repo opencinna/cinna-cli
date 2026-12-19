@@ -182,6 +182,10 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
   synced prompt-ref guides) are deleted — but **`workspace/` and its files remain**.
 - **Watch for:** `workspace/` being deleted; a leftover registry row; a synced
   prompt-ref guide left orphaned.
+- **Also:** run `cinna exec true` in a second terminal while `disconnect` stops the sync: it
+  prints "Waiting for another cinna command on this agent…", then "… is no longer
+  connected to …" and exits 1. `cinna sync sessions` shows no session and `.cinna/` stays
+  away.
 
 ### 12. disconnect-all deletes every checkout under the current dir
 

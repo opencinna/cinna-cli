@@ -193,17 +193,22 @@ package version.
   displaced local files) before attaching the TUI.
 
 ### Teardown
-- `src/cinna/main.py:disconnect()` — confirm → `sync_session.end_session()` →
+- `src/cinna/main.py:disconnect()` — confirm → under
+  `sync_session.locked_to_remove()`: `require_connected()` → `end_session()` →
   `remove_agent_registry()` → `bootstrap.remove_workspace_artifacts()`.
+  (`tests/test_disconnect_waiting_command.py`)
 - `src/cinna/bootstrap.py:remove_workspace_artifacts()` — deletes `.cinna/` and every
   entry in `GENERATED_WORKSPACE_FILES` plus the dynamically discovered
   `context.list_synced_prompt_refs()`; never touches user `workspace/` files,
-  the sync session, or the registry (the caller owns those).
+  the sync session, or the registry (the caller owns those). `remove_config_dir()` raises `config_in_use`
+  when `config.json` can't be deleted: with it the folder still counts as connected.
 - `src/cinna/main.py:disconnect_all()` — `_is_agent_folder()` picks the cwd children (an
   agent in it or one level down), `_found_in()` lists every agent in each. Per child,
   under the session locks of all its agents, taken in the order of their ids:
   `_found_in()` again, `sync_session.end_session()` for each agent and then for the child,
-  `remove_tree()`, and `remove_agent_registry()` for each agent without a config left,
+  `bootstrap.remove_config_dir()` for each agent (so that a rest which can't be deleted is
+  not synced again; a folder whose config can't be deleted is kept), `remove_tree()`, and
+  `remove_agent_registry()` for each agent without a config left,
   also not in the folder its registry row names (the deleted one can be a copy).
   Ends with the error `workspaces_kept` when a folder stayed.
 - `_found_in()` is not `account.py:_iter_agent_dirs()`: that one skips big folders and

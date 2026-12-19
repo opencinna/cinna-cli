@@ -208,6 +208,11 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
   `.cinna/` and the registry row, say why and exit 1, so the command can be repeated.
   `disconnect-all` goes on with the other folders and names what it kept. For a session of
   another agent or program it names the `mutagen sync terminate` command that ends it.
+- **A disconnected folder is not synced again.** A cinna command that waited for
+  `disconnect`, `disconnect-all` or `agent unsync` ends with `not_connected` and exit
+  code 1, without a session or a registry row (`cinna setup` itself warns). The same when another agent was set up
+  in the folder meanwhile. When the same agent was set up there again, the command goes on
+  with the new token.
 - **`disconnect-all` keeps or deletes a folder as a whole.** One agent that can't be
   stopped, a part that can't be searched for agents, or an agent that came after the list
   keeps the folder with all its agents and their registry rows. The syncs that it had

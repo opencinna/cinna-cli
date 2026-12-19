@@ -86,6 +86,12 @@ child via `--agent`).
   folder is terminated and created afresh.
 - `ensure_session(config, workspace_root)` — the headless counterpart. Under
   `locked()`: `wake()`, then `_ensure_locked()` creates, resumes or re-scopes.
+- `require_connected(config, workspace_root)` — called first under the lock by `start`,
+  `ensure_session`, `free_space`, doctor's token and session repairs and `ensure_mutagen_ready()`. Raises
+  `not_connected` when the folder's config is gone or names another agent, as after a
+  `disconnect` that the command waited for. Takes over the token of the folder's config.
+- `locked_to_remove(config)` — the same lock for commands that remove the config. They
+  hold it until config and registry entry are gone.
 - `sync_now()` — `ensure_session()` plus `flush()`. `sync_before_run()` wraps it for
   `exec` and `chat`: only when `has_saved_session()` finds the session in Mutagen's
   files, output on stderr, any failure raised.

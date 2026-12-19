@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 
 from cinna.client import PlatformClient
-from cinna.config import CinnaConfig, save_config
+from cinna.config import CinnaConfig, load_config, save_config
 from cinna.errors import MutagenNotFoundError, MutagenVersionMismatchError
 from cinna import console
 from cinna.platform_compat import mutagen_install_hint
@@ -181,5 +181,16 @@ def ensure_mutagen_ready(
     config.last_sync_runtime_check_at = datetime.now(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
-    save_config(config, workspace_root)
+    from cinna import sync_session
+
+    try:
+        with sync_session.locked(config):
+            # Or the config of a folder that was disconnected meanwhile would be back.
+            sync_session.require_connected(config, workspace_root)
+            current = load_config(workspace_root)  # another command may have changed it
+            current.mutagen_version = config.mutagen_version
+            current.last_sync_runtime_check_at = config.last_sync_runtime_check_at
+            save_config(current, workspace_root)
+    except TimeoutError:
+        logger.warning("the Mutagen version was not saved: the agent is locked")
     return installed

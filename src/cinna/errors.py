@@ -146,6 +146,18 @@ class ConfigNotFoundError(CinnaExit):
         )
 
 
+class NotConnectedError(CinnaExit):
+    """The folder was disconnected, or got another agent, after the command started."""
+
+    def __init__(self, folder, agent_name: str, reason: str):
+        super().__init__(
+            EXIT_ERROR,
+            "not_connected",
+            f"{folder} is no longer connected to {agent_name}: {reason} in the meantime. "
+            "No sync was started.",
+        )
+
+
 class RegistryError(CinnaExit):
     """``~/.cinna/agents.json`` cannot be read or changed. Never taken as empty."""
 

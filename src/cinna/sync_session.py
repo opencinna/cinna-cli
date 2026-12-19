@@ -5,6 +5,7 @@ continuously syncs `./workspace` against the remote agent env via the
 `cinna-sync-ssh` shim.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -25,11 +26,19 @@ from cinna.config import (
     CinnaConfig,
     GLOBAL_STATE_DIR,
     config_dir,
+    load_config,
     upsert_agent_registry,
     workspace_dir,
 )
 from cinna import console, mutagen_files, platform_compat, sync_scope, sync_state
-from cinna.errors import EXIT_ERROR, CinnaExit, MutagenNotFoundError, mutagen_start_error
+from cinna.errors import (
+    EXIT_ERROR,
+    CinnaExit,
+    ConfigNotFoundError,
+    MutagenNotFoundError,
+    NotConnectedError,
+    mutagen_start_error,
+)
 from cinna.mutagen_names import (  # session_name is re-exported
     MUTAGEN_PATH_FILE,
     any_saved_session,
@@ -372,6 +381,49 @@ def locked(config: CinnaConfig):
     )
 
 
+@contextlib.contextmanager
+def locked_to_remove(config: CinnaConfig):
+    """``locked()`` for a command that removes the agent's config or files. Hold it until
+    the config is gone: a command that waits for it checks ``require_connected()``."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(locked(config))
+        except TimeoutError:
+            raise CinnaExit(
+                EXIT_ERROR, "session_active",
+                "Nothing was deleted: another cinna command is still working on this agent.",
+            ) from None
+        yield
+
+
+def require_connected(config: CinnaConfig, workspace_root: Path) -> None:
+    """Raise unless the folder still belongs to this agent. Call it under ``locked()``,
+    before anything that registers the agent or creates a session: the config was read
+    before the wait, and a ``disconnect`` may have come first. Without a config nobody
+    would end the new session, and deleting the folder later would empty the container.
+
+    Puts the token of the folder's config into ``config``: it may have been connected
+    again, and ``agent unsync`` revokes the old token.
+    """
+    try:
+        current = load_config(workspace_root)
+    except ConfigNotFoundError:
+        raise NotConnectedError(
+            workspace_root, config.agent_name, "it was disconnected or moved"
+        ) from None
+    except (OSError, ValueError, TypeError) as exc:
+        raise CinnaExit(
+            EXIT_ERROR, "config_unreadable",
+            f"The config in {config_dir(workspace_root)} can't be read: {exc}",
+        ) from exc
+    if current.agent_id != config.agent_id:
+        raise NotConnectedError(
+            workspace_root, config.agent_name, f"{current.agent_name} was set up there"
+        )
+    for name in ("platform_url", "frontend_url", "cli_token", "cli_token_id"):
+        setattr(config, name, getattr(current, name))
+
+
 def wake(config: CinnaConfig, workspace_root: Path | None = None) -> None:
     """Start the agent's environment and wait for it. The tunnel of a client that
     can pause never does that, so every command that needs it calls this first.
@@ -422,6 +474,7 @@ def start(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
     sync_state.mark_foreground(config.agent_id)
     try:
         with locked(config):
+            require_connected(config, workspace_root)
             _register(config, workspace_root)
             wake(config, workspace_root)
             ensure_daemon_running(config)
@@ -457,6 +510,7 @@ def ensure_session(config: CinnaConfig, workspace_root: Path) -> SyncStatus:
     exits, until it is idle and pauses itself.
     """
     with locked(config):
+        require_connected(config, workspace_root)
         _register(config, workspace_root)
         wake(config, workspace_root)
         ensure_daemon_running(config)
@@ -557,6 +611,8 @@ def sync_before_run(config: CinnaConfig, workspace_root: Path) -> None:
                 raise click.ClickException(
                     "the container could not write " + ", ".join(unwritten[:10])
                 )
+        except NotConnectedError:
+            raise  # ``--no-sync`` does not help: there is no config any more
         except (click.ClickException, OSError) as exc:
             from cinna.errors import EXIT_ERROR, CinnaExit
 
@@ -1399,39 +1455,33 @@ def end_session(config: CinnaConfig | None, folder: Path | None = None) -> None:
     ``folder``, paused ones included: each would carry a deletion to the container.
 
     ``config`` is None when it could not be read. Nothing is ended then: only the folder
-    tells whether a session is in the way. Hold ``locked()`` until the files are gone, or
+    tells whether a session is in the way. Hold the lock until the config is gone, or
     another command can create a session in between.
 
     When Mutagen is missing or does not answer, its files on disk decide, so a folder
     without a session never needs it.
     """
     agent = config or CinnaConfig("", "", "unknown", "", "", "")
-    try:
-        with locked(agent):
-            if not any_saved_session():
-                sync_state.set_wanted(agent.agent_id, False)
-                return
-            try:
-                if config is not None:
-                    stop(config)
-                sessions = query_sessions(agent)
-                if sessions is None:
-                    raise CinnaExit(
-                        EXIT_ERROR, "mutagen_unavailable", "The Mutagen daemon did not answer."
-                    )
-            except (click.ClickException, OSError) as exc:
-                if not may_have_session(agent.agent_id, folder):
-                    return
-                detail = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
+    with locked_to_remove(agent):
+        if not any_saved_session():
+            sync_state.set_wanted(agent.agent_id, False)
+            return
+        try:
+            if config is not None:
+                stop(config)
+            sessions = query_sessions(agent)
+            if sessions is None:
                 raise CinnaExit(
-                    EXIT_ERROR, getattr(exc, "code", "session_active"),
-                    f"Nothing was deleted, because a sync may still be active. {detail}",
-                ) from exc
-    except TimeoutError:
-        raise CinnaExit(
-            EXIT_ERROR, "session_active",
-            "Nothing was deleted: another cinna command is still working on this agent.",
-        ) from None
+                    EXIT_ERROR, "mutagen_unavailable", "The Mutagen daemon did not answer."
+                )
+        except (click.ClickException, OSError) as exc:
+            if not may_have_session(agent.agent_id, folder):
+                return
+            detail = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
+            raise CinnaExit(
+                EXIT_ERROR, getattr(exc, "code", "session_active"),
+                f"Nothing was deleted, because a sync may still be active. {detail}",
+            ) from exc
     left = [s for s in sessions if _is_agents_session(agent, s)]
     if folder is not None:
         left = sessions_carrying(agent, folder, sessions, lambda _p: False, folder)

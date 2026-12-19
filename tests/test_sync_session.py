@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from cinna.config import save_config
 from cinna.sync_scope import Scope
 from cinna.sync_session import (
     list_conflicts,
@@ -132,6 +133,7 @@ def test_start_retries_after_stale_daemon(mock_run, sample_config, tmp_path):
     signature; the CLI must bounce the daemon and retry once."""
     from cinna.sync_session import start
 
+    save_config(sample_config, tmp_path)
     (tmp_path / "workspace").mkdir()
     stale_err = (
         "Error: unable to connect to beta: unable to set up SSH invocation: "
@@ -194,6 +196,7 @@ def test_start_retries_when_agent_env_waking_then_succeeds(
     surfacing an error."""
     from cinna.sync_session import start
 
+    save_config(sample_config, tmp_path)
     (tmp_path / "workspace").mkdir()
     waking_err = (
         "Error: unable to handshake with agent process: "
@@ -241,6 +244,7 @@ def test_start_gives_up_with_friendly_error_after_max_waking_retries(
 
     from cinna.sync_session import start
 
+    save_config(sample_config, tmp_path)
     (tmp_path / "workspace").mkdir()
     waking_err = (
         "unable to handshake with agent process: received 1013 (try again later)"
@@ -569,6 +573,7 @@ def test_ensure_session_reuses_existing(
             "alpha": {"path": str(tmp_path / "workspace")},
         }
     ]
+    save_config(sample_config, tmp_path)
     (tmp_path / "workspace").mkdir()
     ensure_session(sample_config, tmp_path)
     mock_create.assert_not_called()
@@ -586,6 +591,7 @@ def test_ensure_session_creates_when_missing(
     from cinna.sync_session import ensure_session
 
     mock_find.return_value = []
+    save_config(sample_config, tmp_path)
     ensure_session(sample_config, tmp_path)
     mock_create.assert_called_once()
 

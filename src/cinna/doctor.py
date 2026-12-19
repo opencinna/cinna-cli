@@ -195,15 +195,17 @@ def _make_stale_fix(
 ) -> Callable[[], str]:
     def apply() -> str:
         msgs: list[str] = []
-        if sessions_to_kill:
-            if not all([sync_session.terminate_named(i, cfg) for i in sessions_to_kill]):
-                raise click.ClickException(
-                    "mutagen could not terminate its session, so the registry entry stays"
-                )
-            msgs.append("session terminated")
-        # There may be one that the scan could not see.
-        sync_session.end_session(replace(cfg, agent_id=agent_id))
-        remove_agent_registry(agent_id)
+        target = replace(cfg, agent_id=agent_id)
+        with sync_session.locked_to_remove(target):
+            if sessions_to_kill:
+                if not all([sync_session.terminate_named(i, cfg) for i in sessions_to_kill]):
+                    raise click.ClickException(
+                        "mutagen could not terminate its session, so the registry entry stays"
+                    )
+                msgs.append("session terminated")
+            # There may be one that the scan could not see.
+            sync_session.end_session(target)
+            remove_agent_registry(agent_id)
         msgs.append("registry entry removed")
         return ", ".join(msgs)
 
@@ -213,6 +215,11 @@ def _make_stale_fix(
 def _make_migrate(workspace_root: Path, identifier: str) -> Callable[[], str]:
     def apply() -> str:
         config = load_config(workspace_root)
+        with sync_session.locked(config):
+            sync_session.require_connected(config, workspace_root)
+            return migrate(config)
+
+    def migrate(config: CinnaConfig) -> str:
         mine = [
             x for x in sync_session.list_all_sessions(config) if _sid(x) == identifier
         ]
@@ -268,20 +275,23 @@ def _make_remint(agent_id: str, workspace_root: Path) -> Callable[[], str]:
             raise click.ClickException(
                 f"account minted a token for a different agent ({minted_id})"
             )
-        config = load_config(workspace_root)
-        config.cli_token = mint["token"]
-        if mint.get("id"):
-            config.cli_token_id = mint["id"]
-        if mint.get("frontend_url"):
-            config.frontend_url = mint["frontend_url"]
-        save_config(config, workspace_root)
-        upsert_agent_registry(
-            config.agent_id,
-            config.platform_url,
-            config.cli_token,
-            workspace_root,
-            frontend_url=config.frontend_url,
-        )
+        config = replace(load_config(workspace_root), agent_id=agent_id)
+        with sync_session.locked(config):
+            sync_session.require_connected(config, workspace_root)
+            config = load_config(workspace_root)  # another command may have changed it
+            config.cli_token = mint["token"]
+            if mint.get("id"):
+                config.cli_token_id = mint["id"]
+            if mint.get("frontend_url"):
+                config.frontend_url = mint["frontend_url"]
+            save_config(config, workspace_root)
+            upsert_agent_registry(
+                config.agent_id,
+                config.platform_url,
+                config.cli_token,
+                workspace_root,
+                frontend_url=config.frontend_url,
+            )
         return "token re-minted via account"
 
     return apply

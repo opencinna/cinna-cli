@@ -25,7 +25,8 @@ from cinna.config import (
     workspace_dir,
 )
 from cinna.client import PlatformClient
-from cinna.platform_compat import remove_tree
+from cinna.errors import EXIT_ERROR, CinnaExit
+from cinna.platform_compat import remove_tree, when_free
 from cinna.sync import ensure_workspace_dirs, extract_workspace_tarball, read_archive_member
 from cinna.mutagen_runtime import ensure_mutagen_ready
 from cinna import sync_scope, sync_session
@@ -423,6 +424,26 @@ GENERATED_WORKSPACE_FILES = [
 ]
 
 
+def remove_config_dir(workspace_root: Path) -> None:
+    """Delete `.cinna/`. Raises when the config stays: with it the folder still counts as
+    connected, and the next command syncs. Other files in it may stay."""
+    config_path = workspace_root / CONFIG_DIR / CONFIG_FILE
+
+    def remove() -> None:
+        remove_tree(workspace_root / CONFIG_DIR, ignore_errors=True)
+        if config_path.is_file():
+            raise PermissionError(f"{config_path} can't be deleted")
+
+    try:
+        when_free(remove)
+    except PermissionError as exc:
+        raise CinnaExit(
+            EXIT_ERROR, "config_in_use",
+            f"The folder is still connected: {exc}. A program may have it open. Close the "
+            "program and try again.",
+        ) from None
+
+
 def remove_workspace_artifacts(workspace_root: Path) -> None:
     """Remove `.cinna/` and every CLI-generated file; keep user files.
 
@@ -436,7 +457,7 @@ def remove_workspace_artifacts(workspace_root: Path) -> None:
     synced_refs = list_synced_prompt_refs(workspace_root)
     close_log()
 
-    remove_tree(workspace_root / ".cinna", ignore_errors=True)
+    remove_config_dir(workspace_root)
 
     for f in [*GENERATED_WORKSPACE_FILES, *synced_refs]:
         p = workspace_root / f
