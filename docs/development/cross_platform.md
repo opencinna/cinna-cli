@@ -143,6 +143,11 @@ Functions without a module name are in `src/cinna/platform_compat.py`.
 - **Pass `**DETACHED` for a child that must outlive us or must not get our Ctrl+C.**
   Ctrl+C reaches every process in the same console, and Windows ignores
   `start_new_session` (seen in tests).
+- **Start every `mutagen` command with `cwd=mutagen_cwd()`.** Most of them can start the
+  daemon, which keeps its first folder as the current one until it ends, and Windows does
+  not delete the current folder of a process: `disconnect-all` emptied an agent's folder
+  and then failed on it (seen in tests). The same goes for any other child that outlives
+  its command.
 - **A stop on Windows is always a hard kill.** `terminate()` and `kill()` do the same, so
   a child gets no chance to clean up. Let it end by itself, for example by closing its
   stdin, and keep state that survives a kill.
@@ -319,7 +324,8 @@ scenarios are in [the acceptance file](../features/live_sync/live_sync_acceptanc
 - [ ] No symlink, mode or executable bit is required.
 - [ ] Shared files: lock, read, change, replace; an unreadable one is an error.
 - [ ] `replace()` in `when_free()`; folders deleted with `remove_tree()`; own files closed.
-- [ ] Children started without a shell; `**DETACHED` if they must survive Ctrl+C.
+- [ ] Children started without a shell; `**DETACHED` if they must survive Ctrl+C;
+      `mutagen` with `mutagen_cwd()`.
 - [ ] No token in a log, an error text or the arguments of a child process.
 - [ ] Tests use `tmp_path`, the markers and both separators.
 - [ ] Suite run on macOS and on Linux as a normal user, and on Windows for a change to a

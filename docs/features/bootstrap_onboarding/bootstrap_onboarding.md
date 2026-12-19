@@ -167,7 +167,9 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
    repairs it. The command is `uv tool install --python 3.13 cinna-cli@latest`; without a
    version uv keeps the installed one. `doctor` and `account status` say this next to the upgrade command.
 4. `disconnect` and `disconnect-all` go on past a file that a program has open, and name
-   it. `disconnect-all` cannot delete `cinna.log` while another cinna process writes it.
+   it. `disconnect-all` cannot delete `cinna.log` while another cinna process writes it,
+   nor a folder that is the current folder of a program: it empties that one and says what
+   can hold it, such as a terminal or a Mutagen daemon that an older version started.
 
 ### Shell completion — `cinna completion`
 - `cinna completion --install` auto-detects the shell (or takes `bash|zsh|fish`)

@@ -120,12 +120,13 @@ def _run_mutagen(
     """Run `mutagen <args>` with the right env. Raises ``MutagenNotFoundError`` when
     there is no such program."""
     cmd = [mutagen_binary(), *args]
-    logger.debug("exec: %s (cwd=%s)", " ".join(cmd), cwd)
+    folder = platform_compat.mutagen_cwd(cwd)
+    logger.debug("exec: %s (cwd=%s)", " ".join(cmd), folder)
     env = _mutagen_env(config)
     try:
         return subprocess.run(
             cmd,
-            cwd=str(cwd) if cwd else None,
+            cwd=folder,
             env=env,
             capture_output=capture,
             text=True,

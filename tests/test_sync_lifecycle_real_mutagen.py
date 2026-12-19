@@ -15,7 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from cinna import config as config_module
-from cinna import platform_compat, sync_scope, sync_session, sync_state
+from cinna import platform_compat, sync_overview, sync_scope, sync_session, sync_state
 from cinna.config import save_config, workspace_dir
 from cinna.main import cli
 from cinna.mutagen_names import mutagen_binary
@@ -415,6 +415,24 @@ def test_disconnect_all_keeps_a_folder_whose_sync_cannot_be_stopped(world, monke
     result = disconnect_all()
     assert result.exit_code == 0 and not root.exists()
     assert tree(world.remote) == files and not world.sessions()
+
+
+def test_the_daemon_does_not_hold_the_folder_it_was_started_from(world, monkeypatch):
+    root = world.root / "agents" / "one"
+    save_config(world.config, root)
+    put(workspace_dir(root), "main.py")
+    assert not sync_overview._daemon_socket_exists()
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["sync", "push"])
+    assert result.exit_code == 0, result.output
+    assert (world.remote / "main.py").exists()
+
+    monkeypatch.chdir(root.parent)
+    result = CliRunner().invoke(cli, ["disconnect-all"], input="y\n")
+    assert result.exit_code == 0 and not root.exists(), result.output
+    assert (world.remote / "main.py").exists()
+    running = sync_overview._mutagen(["sync", "list"], timeout=10)  # never starts one
+    assert running.returncode == 0, running.stderr
 
 
 def test_free_space_under_a_live_session_reaches_nothing(world, monkeypatch):

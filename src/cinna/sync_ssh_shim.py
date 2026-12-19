@@ -31,7 +31,7 @@ import time
 from typing import Sequence
 from urllib.parse import urlparse
 
-from cinna.platform_compat import DETACHED, plain_reads
+from cinna.platform_compat import DETACHED, mutagen_cwd, plain_reads
 
 
 def _extract_agent_id(host: str) -> str | None:
@@ -132,6 +132,7 @@ def _is_watching(agent_id: str) -> bool:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             env=_mutagen_env(),
+            cwd=mutagen_cwd(),
             timeout=10,
         )
         sessions = json.loads(result.stdout)
@@ -178,6 +179,7 @@ def _start_pause(agent_id: str) -> subprocess.Popen | None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=_mutagen_env(),
+            cwd=mutagen_cwd(),
             **DETACHED,
         )
     except OSError as exc:

@@ -206,6 +206,7 @@ def test_a_folder_that_cannot_be_deleted_is_not_called_clean(mutagen, agents, mo
     monkeypatch.setattr(main, "remove_tree", remove)
     code, output = _run("disconnect-all")
     assert code == 1 and DONE not in output and "Not deleted completely: one." in output
+    assert "daemon" not in output  # no guess at another reason
     assert lookup_agent_registry("one-1234567") and not (agents / "two").exists()
 
 

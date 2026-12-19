@@ -28,7 +28,7 @@ from cinna.delegation import delegation
 from cinna.errors import EXIT_ERROR, CinnaExit, NetworkError
 from cinna.logging import close_log
 from cinna.mutagen_runtime import ensure_mutagen_ready
-from cinna.platform_compat import line_end_of, login_shell, remove_tree
+from cinna.platform_compat import held_folder_hint, line_end_of, login_shell, remove_tree
 
 logger = logging.getLogger("cinna.exec")
 
@@ -4525,6 +4525,7 @@ def disconnect_all():
     results: list[tuple[str, str, str]] = []  # (label, phase, result)
     kept: list[tuple[str, str]] = []  # (directory, why)
     undeleted: list[str] = []
+    hint = ""
 
     with console.file_progress() as progress:
         task = progress.add_task("Cleaning up workspaces...", total=len(agents) * 2)
@@ -4564,6 +4565,7 @@ def disconnect_all():
                     progress.advance(task, 2)
                 else:
                     undeleted.append(ws_dir.name)
+                    hint = hint or held_folder_hint(e)
                     results.append((label, phase, f"failed: {e}"))
                     progress.advance(task)
 
@@ -4602,6 +4604,8 @@ def disconnect_all():
         )
     if undeleted:
         problems.append(f"Not deleted completely: {', '.join(undeleted)}. Delete the rest by hand.")
+        if hint:
+            problems.append(hint)
     raise CinnaExit(EXIT_ERROR, "workspaces_kept", " ".join(problems))
 
 

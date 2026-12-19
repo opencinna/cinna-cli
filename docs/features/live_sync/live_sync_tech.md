@@ -360,6 +360,12 @@ child via `--agent`).
   `sync create` with "unable to locate command"; `_create_session` detects the marker,
   bounces the daemon once (`_restart_daemon`), and retries.
   (`test_start_retries_after_stale_daemon`.)
+- **The daemon must not hold an agent's folder.** It keeps the folder of the command that
+  started it, and Windows does not delete the current folder of a process. So there every
+  `mutagen` command runs from the home folder (`src/cinna/platform_compat.py:mutagen_cwd()`).
+  A daemon that an older cinna-cli started holds its folder until it ends.
+  (`tests/test_platform_compat.py:test_mutagen_never_starts_in_an_agents_folder_on_windows`,
+  `tests/test_sync_lifecycle_real_mutagen.py:test_the_daemon_does_not_hold_the_folder_it_was_started_from`.)
 - **Waking-env retry.** A suspended env closes the WS with `1013` ("try again later");
   `_create_session` retries with `_WAKING_RETRY_DELAYS_SECONDS` backoff, terminating
   the half-registered session between attempts, then raises a friendly error.

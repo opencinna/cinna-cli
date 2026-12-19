@@ -36,6 +36,18 @@ DETACHED: dict = (
 )
 
 
+def mutagen_cwd(folder: Path | None = None) -> str | None:
+    """The ``cwd`` for a ``mutagen`` command; ``folder`` is the one for macOS and Linux.
+
+    Each command can start the daemon, which keeps that folder as its current one for as
+    long as it runs, and Windows does not delete the current folder of any process. So
+    there it is the home folder, never an agent's.
+    """
+    if WINDOWS:
+        return str(Path.home())
+    return str(folder) if folder else None
+
+
 # ── file locks ───────────────────────────────────────────────────────────────
 #
 # Advisory, shared or exclusive, on an open file. The OS drops them when the process
@@ -144,6 +156,17 @@ def remove_tree(folder: Path, ignore_errors: bool = False) -> None:
             raise error
 
     shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": retry})
+
+
+def held_folder_hint(error: Exception) -> str:
+    """What can keep the folder that ``remove_tree`` emptied but could not delete, or
+    ``""`` when ``error`` is another one. Only Windows has this error."""
+    if getattr(error, "winerror", None) != 32 or not os.path.isdir(error.filename or ""):
+        return ""
+    return (
+        "An empty folder may still be the current folder of a program, such as a terminal "
+        "or the Mutagen daemon (end that one with 'mutagen daemon stop')."
+    )
 
 
 # ── names ────────────────────────────────────────────────────────────────────

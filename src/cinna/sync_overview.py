@@ -15,6 +15,7 @@ from cinna import sync_scope, sync_session, sync_state
 from cinna.config import CinnaConfig, list_agent_registry, load_config, workspace_dir
 from cinna.errors import EXIT_ERROR, CinnaExit, MutagenNotFoundError, mutagen_start_error
 from cinna.mutagen_names import data_directory, mutagen_binary, session_name
+from cinna.platform_compat import mutagen_cwd
 
 SCHEMA = 1
 _HOST_PREFIX = "cinna-agent-"
@@ -24,6 +25,7 @@ def _mutagen(args: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run(
         [mutagen_binary(), *args],
         env={**os.environ, "MUTAGEN_DISABLE_AUTOSTART": "1"},
+        cwd=mutagen_cwd(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

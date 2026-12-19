@@ -263,6 +263,66 @@ def test_remove_tree_removes_read_only_files(tmp_path):
     platform_compat.remove_tree(tmp_path / "clone", ignore_errors=True)
 
 
+def test_only_an_emptied_folder_in_use_gets_the_hint(tmp_path):
+    def error(code, path):
+        exc = PermissionError(13, "in use", str(path))
+        exc.winerror = code  # only Windows sets it
+        return exc
+
+    (tmp_path / "file").write_text("x")
+    assert "mutagen daemon stop" in platform_compat.held_folder_hint(error(32, tmp_path))
+    for other in (error(32, tmp_path / "file"), error(5, tmp_path), PermissionError("no")):
+        assert platform_compat.held_folder_hint(other) == ""
+
+
+# ── the folder that Mutagen starts in ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_mutagen_never_starts_in_an_agents_folder_on_windows(windows, monkeypatch, tmp_path, sample_config):
+    """The daemon keeps the folder of the command that started it, and Windows does not
+    delete such a folder."""
+    from types import SimpleNamespace
+
+    from cinna import sync_overview, sync_session
+    from cinna.sync_tui import SyncApp
+
+    class Started(Exception):
+        pass
+
+    folders = []
+
+    def start(*_args, cwd=None, **_kw):
+        folders.append(cwd)
+        raise Started
+
+    async def start_async(*args, **kw):
+        start(*args, **kw)
+
+    monkeypatch.setattr(platform_compat, "WINDOWS", windows)
+    monkeypatch.setattr(sync_session, "_mutagen_env", lambda _config: {})
+    monkeypatch.setattr(subprocess, "run", start)
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_async)
+    tui = SimpleNamespace(_shutting_down=False, _env={}, session_name="s")
+    commands = [
+        lambda: sync_session._run_mutagen(["sync", "list"], sample_config),
+        lambda: sync_session._run_mutagen(["sync", "create"], sample_config, cwd=tmp_path),
+        lambda: sync_overview._mutagen(["sync", "list"], 1),
+        lambda: sync_ssh_shim._is_watching("a"),
+        lambda: sync_ssh_shim._start_pause("a"),
+        lambda: asyncio.run(SyncApp._monitor_loop(tui)),
+        lambda: asyncio.run(SyncApp._run_mutagen(tui, ["sync", "list"])),
+        lambda: asyncio.run(SyncApp._mutagen_sync_reset(tui)),
+    ]
+    for command in commands:
+        with pytest.raises(Started):
+            command()
+    home = str(platform_compat.Path.home())
+    inherited = [None] * 6
+    assert folders == ([home] * 8 if windows else [None, str(tmp_path), *inherited])
+
+
 def test_the_windows_install_hint_names_the_pinned_download(monkeypatch):
     monkeypatch.setattr(platform_compat, "WINDOWS", True)
     monkeypatch.setattr("platform.system", lambda: "Windows")

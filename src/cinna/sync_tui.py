@@ -36,7 +36,7 @@ from textual.widgets.option_list import Option
 from .config import CinnaConfig, workspace_dir
 from .errors import mutagen_start_error
 from .mutagen_runtime import mutagen_binary
-from .platform_compat import DETACHED
+from .platform_compat import DETACHED, mutagen_cwd
 from .sync_session import _safe_int, base_status
 
 logger = logging.getLogger(__name__)
@@ -443,6 +443,7 @@ class SyncApp(App):
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                         env=self._env,
+                        cwd=mutagen_cwd(),
                         **DETACHED,
                     )
                 except OSError as exc:
@@ -511,6 +512,7 @@ class SyncApp(App):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=self._env,
+                cwd=mutagen_cwd(),
                 **DETACHED,
             )
         except OSError as exc:
@@ -883,6 +885,7 @@ class SyncApp(App):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=self._env,
+                cwd=mutagen_cwd(),
                 **DETACHED,
             )
         except (FileNotFoundError, OSError) as exc:

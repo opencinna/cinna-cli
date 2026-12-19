@@ -198,6 +198,9 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
 - **Watch for:** a nested-layout agent not detected (config one level down);
   deleting a sibling dir that is **not** a cinna workspace; registry rows surviving
   the directory deletion.
+- **On Windows:** run `mutagen daemon stop`, then `cinna sync push` inside one checkout, so
+  that this command starts the daemon. `cinna disconnect-all` from the parent dir must
+  still delete that folder, with exit 0.
 - **When the stop fails:** repeat with `CINNA_MUTAGEN_BIN` naming a script that refuses
   `sync terminate` and passes everything else on. Expected: exit 1, the folders, their
   `.cinna/` and registry rows stay, the last line names them, and `cinna exec ls` still
