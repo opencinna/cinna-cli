@@ -239,13 +239,14 @@ def read_stdin_text() -> str:
 
     ``sys.stdin.read()`` decodes with the local code page on Windows, so a pipe with
     "é" or "✓" arrives garbled. A leading BOM, which Windows tools often write, is
-    dropped. Bytes that are not UTF-8 raise ``StdinNotUtf8``.
+    dropped, also a second one: PowerShell 5.1 can add its own to one from its encoder.
+    Bytes that are not UTF-8 raise ``StdinNotUtf8``.
     """
     raw = getattr(sys.stdin, "buffer", None)
     if raw is None:  # a replaced stdin that only has text
-        return sys.stdin.read().removeprefix("\ufeff")
+        return sys.stdin.read().lstrip("\ufeff")
     try:
-        return raw.read().decode("utf-8-sig")
+        return raw.read().decode("utf-8").lstrip("\ufeff")
     except UnicodeDecodeError as exc:
         raise StdinNotUtf8(f"the input on stdin is not valid UTF-8 ({exc.reason} at byte {exc.start})") from exc
 

@@ -28,8 +28,10 @@ def test_a_process_with_a_cp1252_stdin_still_reads_utf8():
     assert done.stdout.decode("utf-8") == TEXT
 
 
-def test_a_leading_bom_is_dropped():
-    assert _child(b"\xef\xbb\xbf" + TEXT.encode("utf-8")).stdout.decode("utf-8") == TEXT
+@pytest.mark.parametrize("count", [1, 2])  # PowerShell 5.1 can send two
+def test_a_leading_bom_is_dropped(count):
+    data = b"\xef\xbb\xbf" * count + TEXT.encode("utf-8")
+    assert _child(data).stdout.decode("utf-8") == TEXT
 
 
 def test_text_with_cr_lf_keeps_its_bytes():
