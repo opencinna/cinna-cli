@@ -145,6 +145,7 @@ def run_set_token(setup_input: str, machine_name: str) -> None:
     as `cinna setup`. Verifies the exchanged token belongs to the agent this
     workspace is already bound to before writing it.
     """
+    refuse_account_input(setup_input, "cinna account set-token")
     root = find_workspace_root()
     config = load_config(root)
 

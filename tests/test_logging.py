@@ -110,6 +110,7 @@ account_link_to_an_agent_command = pytest.mark.parametrize(
     "command, advice",
     [
         (["setup"], "cinna account setup"),
+        (["set-token"], "cinna account set-token"),
     ],
     ids=lambda value: value[0] if isinstance(value, list) else "",
 )
