@@ -1,7 +1,7 @@
 """CLI command integration tests."""
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from click.testing import CliRunner
 
 from cinna.main import cli
@@ -569,13 +569,13 @@ def test_sync_group_removed_commands_not_registered(runner):
         assert f"\n  {removed}" not in help_result.output
 
 
-@patch("cinna.main.sync_session.list_conflicts")
+@patch("cinna.main.sync_session._run_mutagen")
 @patch("cinna.main.find_workspace_root")
 @patch("cinna.main.load_config")
-def test_sync_conflicts_empty(mock_load, mock_find, mock_list, runner, workspace_root, sample_config):
+def test_sync_conflicts_empty(mock_load, mock_find, mock_run, runner, workspace_root, sample_config):
     mock_find.return_value = workspace_root
     mock_load.return_value = sample_config
-    mock_list.return_value = []
+    mock_run.return_value = Mock(returncode=0, stdout="[]", stderr="")
 
     result = runner.invoke(cli, ["sync", "conflicts"])
     assert result.exit_code == 0

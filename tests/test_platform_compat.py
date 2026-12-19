@@ -181,7 +181,8 @@ def test_a_dangling_launcher_is_replaced():
 
 
 @pytest.mark.skipif(not platform_compat.WINDOWS, reason="only Windows locks a running program")
-def test_a_running_launcher_stays_until_its_tunnel_ends(tmp_path):
+def test_a_running_launcher_stays_until_its_tunnel_ends(tmp_path, monkeypatch):
+    monkeypatch.setenv("CINNA_MUTAGEN_BIN", sys.executable)  # any program that exists
     launcher = _ensure_ssh_shim_dir() / "ssh.exe"
     old = launcher.read_bytes()
     newer = tmp_path / "newer.exe"
