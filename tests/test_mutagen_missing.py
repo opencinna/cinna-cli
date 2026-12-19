@@ -1,6 +1,7 @@
 """Every command that needs Mutagen, on a computer without it and with a wrong
 ``CINNA_MUTAGEN_BIN``: the hint and an exit code, never a traceback."""
 
+import errno
 import json
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ from click.testing import CliRunner
 
 from cinna import doctor as doctor_module
 from cinna import errors, git_versioning, leftover_credentials, main, sync_overview, sync_session
-from cinna.config import list_agent_registry, upsert_agent_registry, workspace_dir
+from cinna.config import list_agent_registry, save_config, upsert_agent_registry, workspace_dir
 from cinna.errors import MutagenNotFoundError, mutagen_start_error
 from cinna.main import cli
 from cinna.mutagen_names import session_name
@@ -106,6 +107,7 @@ def test_sync_stop_shows_the_hint_when_a_daemon_may_run(no_mutagen, monkeypatch)
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_doctor_reports_it_and_still_does_the_rest(no_mutagen, tmp_path, monkeypatch, dry_run):
     monkeypatch.setattr(main, "_probe_token_statuses", lambda _entries: {})
+    monkeypatch.setattr(doctor_module, "_cli_version_findings", lambda _entries: [])
     upsert_agent_registry("gone", "https://p", "tok", tmp_path / "nope")
     result = _run("doctor", *(["--dry-run"] if dry_run else ["--yes"]))
     assert result.exit_code == 1
@@ -135,6 +137,15 @@ def test_disconnect_works_without_mutagen(no_mutagen, here):
     assert not (here / ".cinna").exists()
 
 
+def test_disconnect_all_works_without_mutagen(no_mutagen, sample_config, tmp_path, monkeypatch):
+    agent = tmp_path / "agents" / "one"  # it deletes every workspace beside this one
+    save_config(sample_config, agent)
+    monkeypatch.chdir(agent.parent)
+    result = _run("disconnect-all", input="y\n")
+    assert result.exit_code == 0, result.output
+    assert "failed" in result.output and not agent.exists()
+
+
 def test_list_works_without_mutagen(no_mutagen, here):
     upsert_agent_registry("agent-123", "https://p", "tok", here)
     assert _run("list").exit_code == 0
@@ -160,6 +171,36 @@ def test_a_missing_working_folder_is_not_called_a_missing_mutagen(monkeypatch):
     monkeypatch.setattr(errors.shutil, "which", lambda _name: "/bin/mutagen")
     exc = FileNotFoundError("no such folder")
     assert mutagen_start_error(exc) is exc
+    monkeypatch.setenv("CINNA_MUTAGEN_BIN", "/bin/mutagen")
+    exc = FileNotFoundError(errno.ENOENT, "No such file or directory", "/the/folder")
+    assert mutagen_start_error(exc) is exc
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        OSError(errno.EINVAL, "made for another processor, on Windows"),
+        OSError(86, "made for another processor, on macOS", "/bin/mutagen"),
+        FileNotFoundError(errno.ENOENT, "a script without its interpreter", "/bin/mutagen"),
+    ],
+    ids=["windows", "macos", "script"],
+)
+def test_a_file_that_cannot_run_here_is_a_wrong_variable(exc, monkeypatch):
+    monkeypatch.setenv("CINNA_MUTAGEN_BIN", "/bin/mutagen")
+    monkeypatch.setattr(errors.shutil, "which", lambda _name: "/bin/mutagen")
+    assert str(mutagen_start_error(exc)).startswith(WRONG_VARIABLE)
+
+
+def test_a_slow_first_start_gets_a_second_try(sample_config, workspace_root, monkeypatch):
+    from cinna import mutagen_runtime
+
+    found = mutagen_runtime.InstalledMutagen(path="/bin/mutagen", version="0.18.1")
+    tries = [None, found]
+    monkeypatch.setenv("CINNA_MUTAGEN_BIN", "/bin/mutagen")
+    monkeypatch.setattr(mutagen_runtime.console, "interactive", lambda: True)
+    monkeypatch.setattr(mutagen_runtime, "detect_local_mutagen", lambda: tries.pop(0))
+    client = SimpleNamespace(get_sync_runtime=lambda _id: {"mutagen_version": "0.18.1"})
+    assert mutagen_runtime.ensure_mutagen_ready(client, sample_config, workspace_root) is found
 
 
 def test_a_wrong_variable_is_not_answered_with_an_install_prompt(

@@ -139,8 +139,11 @@ def ensure_mutagen_ready(
     interactive = interactive and console.interactive()
 
     if installed is None:
-        # Installing does not help a wrong CINNA_MUTAGEN_BIN, so no waiting for it.
-        if interactive and not mutagen_override():
+        # Installing does not help a wrong CINNA_MUTAGEN_BIN, so no waiting for it. One
+        # more try, as a first start can take longer than the time limit.
+        if interactive and mutagen_override():
+            installed = detect_local_mutagen()
+        elif interactive:
             install_mutagen(required)
             if console.confirm(
                 "Run the command above, then press Enter to continue.", default=True

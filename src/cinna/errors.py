@@ -315,11 +315,19 @@ class MutagenNotFoundError(CinnaExit):
 
 def mutagen_start_error(exc: OSError) -> Exception:
     """What to raise or show when starting ``mutagen_binary()`` gave ``exc``:
-    ``MutagenNotFoundError`` when there is no such program, else ``exc`` itself (a
-    missing working folder, for one, gives the same ``FileNotFoundError``)."""
-    not_a_program = isinstance(exc, PermissionError) or exc.errno == errno.ENOEXEC
-    if shutil.which(mutagen_binary()) is None or (mutagen_override() and not_a_program):
+    ``MutagenNotFoundError`` when there is no such program, or ``CINNA_MUTAGEN_BIN``
+    names a file that can't run here, else ``exc`` itself (a missing working folder,
+    for one, gives the same ``FileNotFoundError``)."""
+    program = mutagen_binary()
+    if shutil.which(program) is None:
         return MutagenNotFoundError()
+    # The second and third: made for another processor (Windows, macOS).
+    cannot_run = exc.errno in (errno.ENOEXEC, errno.EINVAL, getattr(errno, "EBADARCH", 86))
+    if mutagen_override() and exc.filename in (None, program):
+        # A script whose interpreter is missing: "not found", with the script's name.
+        no_interpreter = isinstance(exc, FileNotFoundError) and exc.filename == program
+        if cannot_run or no_interpreter or isinstance(exc, PermissionError):
+            return MutagenNotFoundError()
     return exc
 
 
