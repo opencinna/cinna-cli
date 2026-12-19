@@ -400,7 +400,7 @@ def test_a_folder_that_cannot_be_searched_stays(mutagen, agents, monkeypatch):
     real = os.scandir
 
     def scandir(path="."):
-        if Path(path) == closed:
+        if not isinstance(path, int) and Path(path) == closed:
             raise PermissionError(13, "no access", str(path))
         return real(path)
 
