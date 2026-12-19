@@ -183,6 +183,9 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
 - **`set-token` is agent-bound, fail-loud.** A token for a *different* agent is
   rejected with an instruction to run `setup` in a new directory — it never
   silently rebinds a workspace.
+- **`setup` refuses the setup command of an account** (`/cli-setup/account/` in the
+  address). Nothing is sent, so the token in it still works with `cinna account setup`,
+  which the error names.
 - **`setup` refuses to clobber.** If either the nested target or a legacy flat
   workspace at the clone-root path already holds a `.cinna/config.json`, setup
   aborts and points at `disconnect`.

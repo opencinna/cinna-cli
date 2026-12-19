@@ -9,9 +9,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 import pytest
+from click.testing import CliRunner
 
 from cinna.account import AccountConfig, save_account_config
 from cinna.config import save_config
+from cinna.main import cli
 
 TOKEN = "SETUPTOK-do-not-show"
 LIMIT = 5 * 1024 * 1024  # of cinna.log, see LogFileHandler
@@ -102,6 +104,63 @@ def test_no_setup_token_when_the_error_page_repeats_the_address(
     assert "No page at /api/cli-setup/" in output
     assert "Setup refused" in log
     assert TOKEN[:6] not in output + log
+
+
+account_link_to_an_agent_command = pytest.mark.parametrize(
+    "command, advice",
+    [
+        (["setup"], "cinna account setup"),
+    ],
+    ids=lambda value: value[0] if isinstance(value, list) else "",
+)
+
+
+@account_link_to_an_agent_command
+@pytest.mark.parametrize(
+    "form",
+    [
+        ["curl", "-sL", "https://p/api/cli-setup/account/{token}"],
+        ["curl -sL https://p/api/cli-setup/account/{token} | python3 -"],
+        ["curl -sL 'https://p/api/cli-setup/account/{token}' | python3 -"],
+        ["https://p/api/cli-setup/account/{token}"],
+        ["'https://p/cli-setup/account/{token}/'"],
+        ["account/{token}"],
+        ["/account/{token}"],
+        ["cli-setup/account/{token}"],
+    ],
+    ids=["curl", "quoted curl", "quoted address", "address", "quotes", "raw", "slash", "path"],
+)
+def test_the_setup_command_of_an_account_is_refused_unsent(
+    form, command, advice, workspace_root, monkeypatch, caplog
+):
+    monkeypatch.chdir(workspace_root)
+    monkeypatch.setenv("CINNA_PLATFORM_URL", "https://p")
+    monkeypatch.setattr(httpx, "post", lambda *_a, **_k: pytest.fail("a request was sent"))
+    args = [*command, "--name", "laptop", *(part.format(token=TOKEN) for part in form)]
+    with caplog.at_level("DEBUG"):
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.output
+    assert f"'{advice}'" in result.output
+    assert TOKEN[:6] not in result.output + caplog.text
+
+
+@account_link_to_an_agent_command
+def test_a_refused_account_link_is_not_in_the_log_file(command, advice, tmp_path, sample_config):
+    save_config(sample_config, tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-c", "from cinna.main import cli; cli()", "-v", *command]
+        + ["--name", "laptop", f"http://127.0.0.1:1/api/cli-setup/account/{TOKEN}"],
+        cwd=tmp_path,
+        env={**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "NO_PROXY": "*"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and advice in output and "Traceback" not in output
+    log = tmp_path / "cinna.log"
+    assert TOKEN[:6] not in output + (log.read_text(encoding="utf-8") if log.exists() else "")
 
 
 @pytest.mark.parametrize(

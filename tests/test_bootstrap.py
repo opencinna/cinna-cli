@@ -2,7 +2,7 @@
 
 import pytest
 
-from cinna.bootstrap import parse_setup_input, normalize_agent_dir_name
+from cinna.bootstrap import normalize_agent_dir_name, parse_setup_input, refuse_account_input
 
 
 def test_parse_full_curl_command():
@@ -75,6 +75,19 @@ def test_parse_bad_url():
 def test_parse_curl_without_cli_setup_path():
     with pytest.raises(Exception, match="Could not parse setup URL"):
         parse_setup_input("curl -sL https://example.com/other/path | python3 -")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "curl -sL https://account.example.com/account/api/cli-setup/tok_abc123 | python3 -",
+        "https://app.example.com/cli-setup/account-tok",
+        "account-tok",
+        "tok_account",
+    ],
+)
+def test_the_word_account_elsewhere_is_no_reason_to_refuse(raw):
+    refuse_account_input(raw, "cinna account setup")
 
 
 # --- normalize_agent_dir_name ---

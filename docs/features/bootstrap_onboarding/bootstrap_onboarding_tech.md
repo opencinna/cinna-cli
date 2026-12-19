@@ -76,6 +76,10 @@ package version.
   a bare URL, or a raw token; extracts `(platform_url, token)`. A raw token falls
   back to the passed `fallback_platform_url` then `CINNA_PLATFORM_URL`. Covered by
   `tests/test_bootstrap.py`.
+- `src/cinna/bootstrap.py:refuse_account_input()` — `setup` calls it first. It refuses
+  `…/cli-setup/account/<token>` in every input form, sends nothing and does not repeat
+  the input. (`tests/test_logging.py:test_the_setup_command_of_an_account_is_refused_unsent`,
+  `test_a_refused_account_link_is_not_in_the_log_file`)
 - `src/cinna/bootstrap.py:_exchange_setup_token()` — `POST {platform_url}/cli-setup/{token}`
   with `{machine_name, machine_info}`; raises a uniform `ClickException` on non-200
   (exit 1, code `error` via the root mapping). The **account** exchange in

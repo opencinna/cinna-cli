@@ -60,8 +60,11 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
   token with `CINNA_PLATFORM_URL` exported. (Each needs its own fresh token —
   setup tokens are single-use.)
 - **Expected:** all three resolve the same `(platform_url, token)` and complete.
+- Then give `cinna setup` the setup command of an **account**: as curl command, as URL
+  and as `account/<TOKEN>`. Each exits 1 and names `cinna account setup`; the token still
+  works there.
 - **Watch for:** the curl form failing to parse out the URL; the raw-token form not
-  honoring `CINNA_PLATFORM_URL`.
+  honoring `CINNA_PLATFORM_URL`; the account token in the error or in `cinna.log`.
 
 ### 3. Setup refuses to clobber an existing workspace
 

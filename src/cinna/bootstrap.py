@@ -81,6 +81,19 @@ def parse_setup_input(
     return platform_url, text
 
 
+def refuse_account_input(raw_input: str, account_command: str) -> None:
+    """Stop when the setup command of an account was given, before anything is sent.
+
+    Read as one of an agent, "account/TOKEN" would be the token. The error does not
+    repeat the input: the token in it still works.
+    """
+    if re.search(r"(^/*|cli-setup/+)account/", raw_input.strip().strip("'\"")):
+        raise click.ClickException(
+            "This is the setup command of an account, not of an agent.\n"
+            f"Give it to '{account_command}' instead. It was not used, so it still works."
+        )
+
+
 def normalize_agent_dir_name(name: str) -> str:
     """Normalize agent name to a lowercase, dash-separated directory name."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
@@ -462,6 +475,7 @@ def _maybe_autolink(
 
 def run_setup(setup_input: str, machine_name: str) -> None:
     """Full setup flow — called by `cinna setup <token_or_url>`."""
+    refuse_account_input(setup_input, "cinna account setup")
     total = 5
 
     # Step 1: Authenticate
