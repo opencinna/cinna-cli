@@ -242,6 +242,10 @@ On Windows use Python 3.13 (`uv sync --python 3.13 --extra dev`): with 3.15 the 
 once failed, because `pywin32` had no ready-made package for it. Later the wheel installed
 and started on 3.15.2, but the suite did not run there.
 
+On Windows a git test can fail because git itself reports `Permission denied` for a file in
+`.git/objects` (see [Git](#git)). Look for that text in the log of the part and run the file
+again. Any other failure is real.
+
 ### The real-Mutagen tests
 
 `tests/test_sync_session_real_mutagen.py` and
