@@ -503,7 +503,8 @@ def run_setup(setup_input: str, machine_name: str) -> None:
                 rel = existing.relative_to(Path.cwd())
                 raise click.ClickException(
                     f"Directory '{rel}/' already contains a cinna workspace.\n"
-                    f"Remove it first with 'cinna disconnect' or delete the directory."
+                    f"Run 'cinna disconnect' in it first. Deleting the directory while "
+                    f"it syncs would delete the files in the cloud agent too."
                 )
         workspace_root.mkdir(parents=True, exist_ok=True)
         persist_config(config, workspace_root)
