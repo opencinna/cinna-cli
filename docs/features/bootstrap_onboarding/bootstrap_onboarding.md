@@ -157,11 +157,13 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
 1. Windows 11 x64, without WSL. Install with `uv tool install --python 3.13 cinna-cli`:
    a newer Python can lack a ready-made `pywin32`, which `mcp` needs.
 2. When Mutagen is missing or has the wrong version, `setup` names the zip of the pinned
-   version and says where to put it.
+   version and says where to put it. PowerShell 5.1 does not run `curl … | python3 -`;
+   `cinna setup` takes that whole command in quotes.
 3. Before an upgrade, stop every cinna process: `cinna dev`, the MCP server in Claude Code
    or opencode, and the tunnels, with `mutagen daemon stop`. Files in use cannot be
    replaced, and an upgrade that stops halfway breaks the install. Installing again
-   repairs it. `doctor` and `account status` say this next to the upgrade command.
+   repairs it. The command is `uv tool install --python 3.13 cinna-cli@latest`; without a
+   version uv keeps the installed one. `doctor` and `account status` say this next to the upgrade command.
 4. `disconnect` and `disconnect-all` go on past a file that a program has open, and name
    it. `disconnect-all` cannot delete `cinna.log` while another cinna process writes it.
 

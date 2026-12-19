@@ -155,9 +155,12 @@ Functions without a module name are in `src/cinna/platform_compat.py`.
 
 - **Read text from a pipe with `read_stdin_text()`, not `sys.stdin.read()`.** On Windows
   the latter decodes with the local code page. The helper reads the bytes and decodes
-  them as UTF-8, drops a leading BOM and raises `StdinNotUtf8` for anything else; the
+  them as UTF-8, drops a leading BOM (PowerShell 5.1 can send two) and raises `StdinNotUtf8` for anything else; the
   caller turns that into a command error. An interactive terminal is not affected, and
   `console.prompt()` keeps reading a terminal as before.
+- **PowerShell 5.1 changes text before a program gets it.** By default it pipes ASCII, so
+  `ü` arrives as `?`, and no program can notice that. `$OutputEncoding` sets the encoding
+  (seen in tests). Test pipes from cmd or Git Bash too, which pass the bytes on.
 - **Do not wait for a pipe in the asyncio event loop.** Windows cannot connect stdin to
   it. Read in a thread, as `_StdinReader` in `src/cinna/sync_ssh_shim.py` does.
 - **Call `plain_reads(fd)` before `os.read()` on a pipe that carries bytes.** On Windows
@@ -236,14 +239,16 @@ otherwise the tests start a globally installed `cinna-sync-ssh` and check the wr
 Name test files to run only those.
 
 On Windows use Python 3.13 (`uv sync --python 3.13 --extra dev`): with 3.15 the install
-failed, because `pywin32` had no ready-made package for it.
+once failed, because `pywin32` had no ready-made package for it. Later the wheel installed
+and started on 3.15.2, but the suite did not run there.
 
 ### The real-Mutagen tests
 
 `tests/test_sync_session_real_mutagen.py` and
 `tests/test_sync_lifecycle_real_mutagen.py` start a real Mutagen daemon, the real shim and
 a real `mutagen-agent`, with `tests/fake_core.py` as the platform. They are skipped when
-`mutagen` is not installed, so look at the list of skipped tests. `mutagen-agents.tar.gz`
+`mutagen` is not installed, so look at the list of skipped tests: "mutagen is not
+installed" must not be in it. `mutagen-agents.tar.gz`
 has to be next to the binary, or in `libexec` as with Homebrew.
 
 Use `short_tmp()` for their folders: the path of a Unix socket has to stay under about
