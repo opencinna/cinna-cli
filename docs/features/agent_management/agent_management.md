@@ -83,7 +83,8 @@ This doc covers the agent **lifecycle** verbs. The CRON automation subgroup
 1. `cinna agent unsync <agent_ref>` resolves the synced child folder, confirms,
    then: stops the Mutagen sync session, revokes the child token server-side
    (best-effort), removes `.cinna/` + all CLI-generated files, and drops the
-   registry entry. **User workspace files are preserved.**
+   registry entry. **User workspace files are preserved.** If the session
+   can't be stopped for certain, nothing is revoked or removed and it exits 1.
 2. It is the account-workspace equivalent of `cinna disconnect` run inside the
    child folder, plus the server-side token revoke.
 3. `--delete-files` removes the local copy too, after syncing it. It refuses when

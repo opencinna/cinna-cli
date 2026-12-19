@@ -29,10 +29,12 @@ from cinna.config import (
     workspace_dir,
 )
 from cinna import console, mutagen_files, platform_compat, sync_scope, sync_state
-from cinna.errors import MutagenNotFoundError, mutagen_start_error
+from cinna.errors import EXIT_ERROR, CinnaExit, MutagenNotFoundError, mutagen_start_error
 from cinna.mutagen_names import (  # session_name is re-exported
     MUTAGEN_PATH_FILE,
+    any_saved_session,
     has_saved_session,
+    may_have_session,
     mutagen_binary,
     session_name,
 )
@@ -1047,6 +1049,14 @@ def query_sessions(config: CinnaConfig) -> list[dict] | None:
     return sessions
 
 
+def _is_agents_session(config: CinnaConfig, session: dict) -> bool:
+    ends = (session.get("alpha") or {}, session.get("beta") or {})
+    host = f"cinna-agent-{config.agent_id}"
+    return session.get("name") == session_name(config.agent_id) or any(
+        e.get("host") == host for e in ends
+    )
+
+
 def sessions_carrying(
     config: CinnaConfig, folder: Path, sessions: list[dict], covers, root: Path
 ) -> list[dict]:
@@ -1065,14 +1075,11 @@ def sessions_carrying(
         return Path(str(path.resolve()).casefold())
 
     target = norm(folder)
-    host = f"cinna-agent-{config.agent_id}"
     found = []
     for s in sessions:
         ends = [s.get("alpha") or {}, s.get("beta") or {}]
         ignored = covers(session_patterns(s))
-        ours = s.get("name") == session_name(config.agent_id) or any(
-            e.get("host") == host for e in ends
-        )
+        ours = _is_agents_session(config, s)
         roots = [
             norm(Path(e["path"]))
             for e in ends
@@ -1372,10 +1379,68 @@ def clone_patterns(config: CinnaConfig, workspace_root: Path, scope: Scope) -> l
 
 
 def stop(config: CinnaConfig) -> None:
-    """Terminate the per-agent Mutagen session (daemon stays up)."""
+    """Terminate the per-agent Mutagen session (daemon stays up). Raises when Mutagen
+    could not; a session that does not exist is fine."""
     with locked(config):
         sync_state.set_wanted(config.agent_id, False)
-        _run_mutagen(["sync", "terminate", session_name(config.agent_id)], config)
+        error = _terminate(session_name(config.agent_id), config)
+    if error is not None:
+        raise CinnaExit(
+            EXIT_ERROR, "session_active",
+            f"Mutagen could not end the session {session_name(config.agent_id)}: "
+            f"{error or 'it gave no reason'}",
+        )
+
+
+def end_session(config: CinnaConfig | None, folder: Path | None = None) -> None:
+    """``stop()`` with proof, for a caller that removes the agent's config or files next.
+    Raises unless it is certain that none of its sessions is left, and none that covers
+    ``folder``, paused ones included: each would carry a deletion to the container.
+
+    ``config`` is None when it could not be read. Nothing is ended then: only the folder
+    tells whether a session is in the way. Hold ``locked()`` until the files are gone, or
+    another command can create a session in between.
+
+    When Mutagen is missing or does not answer, its files on disk decide, so a folder
+    without a session never needs it.
+    """
+    agent = config or CinnaConfig("", "", "unknown", "", "", "")
+    try:
+        with locked(agent):
+            if not any_saved_session():
+                sync_state.set_wanted(agent.agent_id, False)
+                return
+            try:
+                if config is not None:
+                    stop(config)
+                sessions = query_sessions(agent)
+                if sessions is None:
+                    raise CinnaExit(
+                        EXIT_ERROR, "mutagen_unavailable", "The Mutagen daemon did not answer."
+                    )
+            except (click.ClickException, OSError) as exc:
+                if not may_have_session(agent.agent_id, folder):
+                    return
+                detail = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
+                raise CinnaExit(
+                    EXIT_ERROR, getattr(exc, "code", "session_active"),
+                    f"Nothing was deleted, because a sync may still be active. {detail}",
+                ) from exc
+    except TimeoutError:
+        raise CinnaExit(
+            EXIT_ERROR, "session_active",
+            "Nothing was deleted: another cinna command is still working on this agent.",
+        ) from None
+    left = [s for s in sessions if _is_agents_session(agent, s)]
+    if folder is not None:
+        left = sessions_carrying(agent, folder, sessions, lambda _p: False, folder)
+    if left:
+        names = ", ".join(f"{s.get('name') or 'no name'}, {s.get('identifier', '?')}" for s in left)
+        raise CinnaExit(
+            EXIT_ERROR, "session_active",
+            f"Nothing was deleted: a sync session still covers it ({names}). 'cinna doctor' "
+            "ends sessions of cinna, 'mutagen sync terminate' any other.",
+        )
 
 
 def list_all_sessions(config: CinnaConfig) -> list[dict]:
@@ -1399,14 +1464,19 @@ def terminate_named(name: str, config: CinnaConfig) -> bool:
     per-agent ``CinnaConfig`` is available). Returns True if Mutagen reported
     success. A "session not found" exit is treated as already-gone (True).
     """
+    return _terminate(name, config) is None
+
+
+def _terminate(name: str, config: CinnaConfig) -> str | None:
+    """None when the session is gone, else what Mutagen said."""
     result = _run_mutagen(["sync", "terminate", name], config)
     if result.returncode == 0:
-        return True
+        return None
     stderr = (result.stderr or "").lower()
     if "did not match" in stderr or "no sessions" in stderr or "not found" in stderr:
-        return True
+        return None
     logger.warning("terminate %s failed: %s", name, result.stderr)
-    return False
+    return (result.stderr or "").strip()
 
 
 def _finish_foreground(config: CinnaConfig) -> None:

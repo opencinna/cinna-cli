@@ -58,6 +58,53 @@ def has_saved_session(agent_id: str) -> bool:
     return False
 
 
+def may_have_session(agent_id: str, folder: Path | None = None) -> bool:
+    """Whether a saved session could belong to this agent or cover ``folder`` (be
+    rooted at, above or inside it).
+
+    For a decision to delete when Mutagen itself cannot be asked: reads the same files
+    as ``has_saved_session``, but whatever cannot be read counts as a yes.
+    """
+    try:
+        files = list((data_directory() / "sessions").iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    for path in files:
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if session_name(agent_id).encode() in data or f"cinna-agent-{agent_id}".encode() in data:
+            return True
+        if folder is not None and _has_root_near(data, folder):
+            return True
+    return False
+
+
+def _has_root_near(data: bytes, folder: Path) -> bool:
+    # Case-folded: on Windows and a Mac two spellings are one folder.
+    text = _fold(data)
+    for spelling in {folder.absolute(), folder.resolve()}:
+        if _fold(os.fsencode(spelling)) + os.sep in text:
+            return True
+        # An endpoint's path is field 5 of a protobuf message: 0x2A, its length, itself.
+        for root in (spelling, *spelling.parents):
+            raw = os.fsencode(root)
+            size = len(raw)
+            length = bytes([size]) if size < 128 else bytes([size & 127 | 128, size >> 7])
+            if _fold(b"\x2a" + length + raw) in text:
+                return True
+    return False
+
+
+def _fold(data: bytes) -> str:
+    return data.decode("utf-8", "surrogateescape").casefold()
+
+
 def any_saved_session() -> bool:
     """Whether Mutagen has any session on disk. Unknown counts as yes."""
     try:

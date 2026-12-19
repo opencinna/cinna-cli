@@ -307,8 +307,8 @@ authenticate the tunnel and auto-wake a suspended environment.
 - **Without Mutagen a command that needs it says how to install it** and exits 1, or
   names a wrong `CINNA_MUTAGEN_BIN`. `exec` and `chat` need it only when this machine
   has a session for the agent. `cinna sync sessions` gives an empty list when there is no
-  such program, `cinna list` shows no sync state, and `cinna disconnect` and
-  `disconnect-all` say that the sync was not stopped and go on.
+  such program, and `cinna list` shows no sync state. `cinna disconnect` and
+  `disconnect-all` need it only for a folder that has a session, and keep that folder.
 
 ## Architecture overview
 

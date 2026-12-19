@@ -1767,10 +1767,9 @@ def run_agent_unsync(agent_ref: str, delete_files: bool = False, yes: bool = Fal
             if workspace_dir(child_root).is_dir():
                 remove_tree(workspace_dir(child_root))
     else:
-        try:
-            sync_session.stop(config)
-        except Exception as exc:
-            console.warn(f"Could not stop sync session cleanly: {exc}")
+        # Raises while a session may be left: without the config nobody would end it,
+        # and deleting the folder later would empty the container.
+        sync_session.end_session(config)
 
     if config.cli_token_id:
         # Revoke the minted child token via the account-scoped endpoint

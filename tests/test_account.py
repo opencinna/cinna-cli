@@ -1247,9 +1247,9 @@ def test_agent_sync_refuses_already_synced(
 
 
 @patch("cinna.account.AccountClient")
-@patch("cinna.account.sync_session.stop")
+@patch("cinna.account.sync_session.end_session")
 def test_agent_unsync_revokes_and_disconnects(
-    mock_stop, mock_client_cls, runner, account_root, monkeypatch
+    mock_end, mock_client_cls, runner, account_root, monkeypatch
 ):
     monkeypatch.chdir(account_root)
     ws, config = make_child_workspace(account_root)
@@ -1265,7 +1265,7 @@ def test_agent_unsync_revokes_and_disconnects(
     result = runner.invoke(cli, ["agent", "unsync", "crm-agent"], input="y\n")
     assert result.exit_code == 0, result.output
 
-    mock_stop.assert_called_once()
+    mock_end.assert_called_once()
     mock_client.revoke_child_token.assert_called_once_with("tok-id-1")
 
     # Disconnect-equivalent teardown: .cinna + generated files gone,
@@ -1276,6 +1276,25 @@ def test_agent_unsync_revokes_and_disconnects(
     assert not (ws / "mutagen.yml").exists()
     assert (ws / "workspace" / "scripts" / "main.py").exists()
     assert lookup_agent_registry(config.agent_id) is None
+
+
+@patch("cinna.account.AccountClient")
+def test_agent_unsync_keeps_everything_when_the_sync_may_live(
+    mock_client_cls, runner, account_root, monkeypatch
+):
+    from cinna import sync_session
+    from cinna.errors import CinnaExit
+
+    def refuse(_config):
+        raise CinnaExit(1, "session_active", "no")
+
+    monkeypatch.setattr(sync_session, "end_session", refuse)
+    monkeypatch.chdir(account_root)
+    ws, config = make_child_workspace(account_root)
+    result = runner.invoke(cli, ["agent", "unsync", "crm-agent"], input="y\n")
+    assert result.exit_code == 1
+    mock_client_cls.return_value.__enter__.return_value.revoke_child_token.assert_not_called()
+    assert (ws / ".cinna" / "config.json").exists() and lookup_agent_registry(config.agent_id)
 
 
 @patch("cinna.account.AccountClient")

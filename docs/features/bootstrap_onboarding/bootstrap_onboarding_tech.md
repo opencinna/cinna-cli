@@ -193,15 +193,16 @@ package version.
   displaced local files) before attaching the TUI.
 
 ### Teardown
-- `src/cinna/main.py:disconnect()` — confirm → `sync_session.stop()` →
+- `src/cinna/main.py:disconnect()` — confirm → `sync_session.end_session()` →
   `remove_agent_registry()` → `bootstrap.remove_workspace_artifacts()`.
 - `src/cinna/bootstrap.py:remove_workspace_artifacts()` — deletes `.cinna/` and every
   entry in `GENERATED_WORKSPACE_FILES` plus the dynamically discovered
   `context.list_synced_prompt_refs()`; never touches user `workspace/` files,
   the sync session, or the registry (the caller owns those).
 - `src/cinna/main.py:disconnect_all()` — walks cwd children (direct or one level
-  down for the nested layout), `sync_session.stop()` + `remove_agent_registry()`
-  per agent, then `shutil.rmtree()` the top-level dir.
+  down for the nested layout); per agent, under its session lock:
+  `sync_session.end_session(config, folder)`, `remove_tree()` of the top-level dir, then
+  `remove_agent_registry()`. Ends with the error `workspaces_kept` when a folder stayed.
 
 ### Completion
 - `src/cinna/main.py:completion()` — runs `cinna` with `_CINNA_COMPLETE=<shell>_source`
@@ -285,6 +286,8 @@ table and the token lifecycle.
   the MCP proxy; `close_log()` before a command deletes it.
 - **Registry holds JWTs** — `agents.json` must stay `0600` (POSIX); verified by
   `tests/test_config.py`.
+- **Nothing goes before `end_session()` returned** — a caller that removes the config, the
+  registry row or files must let its error end the command (`tests/test_end_session.py`).
 - **Teardown asymmetry** — `disconnect` keeps `workspace/`; `disconnect-all` deletes
   whole directories. `remove_workspace_artifacts()` must discover synced prompt-ref
   guides dynamically (`context.list_synced_prompt_refs`) so a newer guide isn't

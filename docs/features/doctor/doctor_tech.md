@@ -76,7 +76,7 @@ lives in `src/cinna/`, tests in `tests/`.
 
 | Category | Trigger | Fix (apply) |
 |----------|---------|-------------|
-| `stale_folder` | `workspace_path` missing or `.cinna/config.json` gone | `_make_stale_fix` — `terminate_named` per session identifier (if any exist) + `remove_agent_registry` |
+| `stale_folder` | `workspace_path` missing or `.cinna/config.json` gone | `_make_stale_fix` — `terminate_named` per session identifier (if any exist), `end_session`, `remove_agent_registry`; a session that stays keeps the entry |
 | `zombie_session` | session status `halted-on-root-deletion`, dir intact | `_make_terminate` |
 | `dead_remote` | beta not connected, `lastError`, status `connecting…`, or `error` in status | `_make_terminate` |
 | `orphan_session` | `cinna-*` session with no registry entry | `_make_terminate` |

@@ -24,7 +24,7 @@ from cinna import console, platform_compat, sync_scope, sync_session, sync_state
 from cinna.client import PlatformClient
 from cinna.config import CinnaConfig, workspace_dir
 from cinna.errors import EXIT_ERROR, EXIT_USAGE, CinnaExit
-from cinna.mutagen_names import any_saved_session, has_saved_session
+from cinna.mutagen_names import any_saved_session, has_saved_session, may_have_session
 from cinna.sync_scope import MANIFEST, MAX_FILE_SIZE, Scope, human_size
 
 logger = logging.getLogger("cinna.sync_files")
@@ -615,29 +615,14 @@ def detach_synced(config: CinnaConfig, root: Path, clone: Path) -> None:
             break
     else:
         raise _unsynced("Files in it keep changing.")
-    if any_saved_session():
+    if may_have_session(config.agent_id):
         # Paused first: if a file did change, the history is still there.
         sync_session._run_mutagen(
             ["sync", "pause", sync_session.session_name(config.agent_id)], config
         )
     if look() != before:
         raise _unsynced("A file in it changed just now.")
-    sync_session.stop(config)
-    require_no_session(config, root)
-
-
-def require_no_session(config: CinnaConfig, root: Path) -> None:
-    """Deleting the folder under any session, paused ones included, would empty
-    the container. Called after the session was terminated."""
-    left = sync_session.sessions_carrying(
-        config, workspace_dir(root), _sessions(config), lambda _p: False, workspace_dir(root)
-    )
-    if left:
-        names = ", ".join(s.get("name") or s.get("identifier", "?") for s in left)
-        raise CinnaExit(
-            EXIT_ERROR, "session_active",
-            f"The local copy was kept: a sync session still covers it ({names}).",
-        )
+    sync_session.end_session(config, ws)
 
 
 def delete_local_copy(root: Path, clone: Path) -> list[str]:

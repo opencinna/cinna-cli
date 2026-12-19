@@ -58,7 +58,7 @@ The group/subgroup objects are `src/cinna/main.py:agent()` and
      `persist_config()` → `bootstrap.provision_workspace()` (Mutagen / clone /
      context files) → `bootstrap._maybe_autolink()` (git link if versioned).
 - `src/cinna/account.py:run_agent_unsync()` — teardown:
-  `resolve_child_workspace()` → confirm → `sync_session.stop()` →
+  `resolve_child_workspace()` → confirm → `sync_session.end_session()` →
   `AccountClient.revoke_child_token()` (best-effort) →
   `remove_agent_registry()` → `bootstrap.remove_workspace_artifacts()`.
 - `src/cinna/account.py:run_agent_create()` — `AccountClient.create_agent(name,
@@ -270,7 +270,7 @@ Platform routes reached through the account escape hatch
   route merges these settings server-side yet, which is why `model set` does.
 
 `sync_session` (Mutagen wrapper) is the only non-HTTP external touch:
-`sync_session.stop()` on unsync, `sync_session.status()` for the restart-env and
+`sync_session.end_session()` on unsync, `sync_session.status()` for the restart-env and
 rebuild-env guards, and `ensure_session()` + `flush()` at the end of `agent sync`.
 
 ## Edge cases & guardrails (preserve these)

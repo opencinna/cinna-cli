@@ -4425,10 +4425,9 @@ def disconnect():
     if not console.confirm("Continue?"):
         raise click.Abort()
 
-    try:
-        sync_session.stop(config)
-    except Exception as exc:
-        console.warn(f"Could not stop sync session cleanly: {exc}")
+    # Raises while a session may be left: without the config nobody would end it, and
+    # deleting the folder later would empty the container.
+    sync_session.end_session(config)
 
     remove_agent_registry(config.agent_id)
 
@@ -4444,8 +4443,12 @@ def disconnect_all():
     """Remove all agent workspaces in the current directory.
 
     Scans subdirectories for cinna workspaces (.cinna/config.json), stops each
-    sync session, and deletes the directories entirely.
+    sync session, and deletes the directories entirely. A directory whose sync can't
+    be stopped for certain is kept, and the exit code is 1.
     """
+    from contextlib import nullcontext
+
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
     from rich.text import Text
@@ -4520,6 +4523,8 @@ def disconnect_all():
     close_log()  # one of the files to delete
 
     results: list[tuple[str, str, str]] = []  # (label, phase, result)
+    kept: list[tuple[str, str]] = []  # (directory, why)
+    undeleted: list[str] = []
 
     with console.file_progress() as progress:
         task = progress.add_task("Cleaning up workspaces...", total=len(agents) * 2)
@@ -4528,24 +4533,38 @@ def disconnect_all():
             label = config.agent_name if config else ws_dir.name
 
             progress.update(task, description=f"Stopping sync — {label}")
-            if config is not None:
-                try:
-                    sync_session.stop(config)
-                    remove_agent_registry(config.agent_id)
-                    results.append((label, "Sync", "stopped"))
-                except Exception as e:
-                    results.append((label, "Sync", f"failed: {e}"))
-            else:
-                results.append((label, "Sync", "skipped (no config)"))
-            progress.advance(task)
-
-            progress.update(task, description=f"Deleting directory — {label}")
+            phase = "Sync"
             try:
-                remove_tree(ws_dir)
-                results.append((label, "Directory", "deleted"))
+                # The lock keeps another command from creating a session in between.
+                with sync_session.locked(config) if config else nullcontext():
+                    sync_session.end_session(config, ws_dir)
+                    results.append((label, phase, "stopped" if config else "none (config unreadable)"))
+                    progress.advance(task)
+
+                    phase = "Directory"
+                    progress.update(task, description=f"Deleting directory — {label}")
+                    remove_tree(ws_dir)
+                    results.append((label, phase, "deleted"))
+                    if config is not None:
+                        remove_agent_registry(config.agent_id)
+                    progress.advance(task)
             except Exception as e:
-                results.append((label, "Directory", f"failed: {e}"))
-            progress.advance(task)
+                if phase == "Sync":
+                    reason = (
+                        e.format_message()
+                        if isinstance(e, click.ClickException)
+                        else f"{type(e).__name__}: {e}"
+                    )
+                    if config is None:
+                        reason = f"Its .cinna/config.json can't be read. {reason}"
+                    kept.append((ws_dir.name, reason))
+                    results.append((label, phase, "failed: not stopped for certain"))
+                    results.append((label, "Directory", "kept"))
+                    progress.advance(task, 2)
+                else:
+                    undeleted.append(ws_dir.name)
+                    results.append((label, phase, f"failed: {e}"))
+                    progress.advance(task)
 
     log_file = cwd / "cinna.log"
     try:
@@ -4560,7 +4579,7 @@ def disconnect_all():
     summary.add_column("Result")
 
     for label, phase, result in results:
-        if "failed" in result:
+        if "failed" in result or result == "kept":
             result_styled = f"[red]{result}[/red]"
         else:
             result_styled = f"[green]{result}[/green]"
@@ -4568,7 +4587,21 @@ def disconnect_all():
 
     console.console.print(summary)
     console.console.print()
-    console.status("All agent workspaces cleaned up.")
+    for name, reason in kept:
+        console.console.print(f"[bold]{escape(name)}/[/bold]: {escape(reason)}", soft_wrap=True)
+    if not (kept or undeleted):
+        console.status("All agent workspaces cleaned up.")
+        return
+    problems = []
+    if kept:
+        problems.append(
+            f"Kept, because the sync may still be active: {', '.join(n for n, _ in kept)}. "
+            "Deleting a folder that syncs deletes the files in the cloud agent too. Fix the "
+            "reason above, then run 'cinna disconnect-all' again."
+        )
+    if undeleted:
+        problems.append(f"Not deleted completely: {', '.join(undeleted)}. Delete the rest by hand.")
+    raise CinnaExit(EXIT_ERROR, "workspaces_kept", " ".join(problems))
 
 
 # ─── completion (unchanged) ────────────────────────────────────────────────

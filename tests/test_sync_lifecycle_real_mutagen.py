@@ -12,10 +12,12 @@ import time
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from cinna import config as config_module
 from cinna import platform_compat, sync_scope, sync_session, sync_state
-from cinna.config import workspace_dir
+from cinna.config import save_config, workspace_dir
+from cinna.main import cli
 from cinna.mutagen_names import mutagen_binary
 from cinna.sync_session import sync_now
 
@@ -379,6 +381,40 @@ def test_removing_the_local_copy_leaves_the_container_whole(world, monkeypatch):
         shutil.rmtree(world.local)
     time.sleep(2)
     assert tree(world.remote) == before
+
+
+def test_disconnect_all_keeps_a_folder_whose_sync_cannot_be_stopped(world, monkeypatch):
+    root = world.root / "agents" / "one"  # it deletes every workspace beside this one
+    save_config(world.config, root)
+    local = workspace_dir(root)
+    put(local, "main.py")
+    put(local, "scripts/a.py")
+    sync_now(world.config, root)
+    files = tree(world.remote)
+    assert "main.py" in files
+    monkeypatch.chdir(root.parent)
+    real = sync_session._run_mutagen
+
+    def refuse(args, config, **kw):
+        if args[:2] == ["sync", "terminate"]:
+            return subprocess.CompletedProcess(args, 1, "", "Error: refused")
+        return real(args, config, **kw)
+
+    def disconnect_all():
+        result = CliRunner().invoke(cli, ["disconnect-all"], input="y\n")
+        time.sleep(3)  # for a deletion to travel
+        return result
+
+    monkeypatch.setattr(sync_session, "_run_mutagen", refuse)
+    result = disconnect_all()
+    assert tree(world.remote) == files and tree(local) == files
+    assert result.exit_code == 1 and "cleaned up" not in result.output
+    assert len(world.sessions()) == 1 and (root / ".cinna" / "config.json").exists()
+
+    monkeypatch.setattr(sync_session, "_run_mutagen", real)
+    result = disconnect_all()
+    assert result.exit_code == 0 and not root.exists()
+    assert tree(world.remote) == files and not world.sessions()
 
 
 def test_free_space_under_a_live_session_reaches_nothing(world, monkeypatch):

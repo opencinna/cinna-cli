@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from types import SimpleNamespace
 
 import click
 import httpx
@@ -381,9 +382,13 @@ def test_unsync_refuses_while_dev_is_open(sample_config, workspace_root):
     assert not sync_state.is_foreground("agent-123")
 
 
-def test_a_session_that_survives_blocks_the_deletion(saved_session, sample_config, workspace_root):
+def test_a_session_that_survives_blocks_the_deletion(
+    saved_session, sample_config, workspace_root, monkeypatch
+):
+    done = SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(sync_session, "_run_mutagen", lambda *_a, **_k: done)
     with pytest.raises(CinnaExit) as err:
-        sync_files.require_no_session(sample_config, workspace_root)
+        sync_session.end_session(sample_config, workspace_dir(workspace_root))
     assert err.value.code == "session_active"
 
 

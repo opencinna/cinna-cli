@@ -284,7 +284,7 @@ It also **starts the sync session and flushes it once**, while local and remote 
 
 ### `cinna agent unsync <agent>`
 
-Detach a synced workspace: stop its sync session, revoke the minted CLI token server-side (via the account-scoped revoke endpoint, authenticated with the account token; idempotent), then perform the equivalent of `cinna disconnect`: remove `.cinna/`, generated files, and the registry entry. Workspace files under `agents/<slug>/workspace/` are preserved. The revoke degrades gracefully — if it fails (no connection, or a workspace synced before token-id tracking), a warning is printed and the local teardown still completes; the token then expires on its own or can be revoked from the agent's Integrations tab.
+Detach a synced workspace: stop its sync session, revoke the minted CLI token server-side (via the account-scoped revoke endpoint, authenticated with the account token; idempotent), then perform the equivalent of `cinna disconnect`: remove `.cinna/`, generated files, and the registry entry. Workspace files under `agents/<slug>/workspace/` are preserved. If the sync can't be stopped for certain, nothing is revoked or removed and the exit code is 1. The revoke degrades gracefully — if it fails (no connection, or a workspace synced before token-id tracking), a warning is printed and the local teardown still completes; the token then expires on its own or can be revoked from the agent's Integrations tab.
 
 ### `cinna agent prompts pull | diff | push <agent> [--dir DIR]`
 
@@ -756,11 +756,11 @@ The repair then runs as three ordered, independently-confirmed steps, each defau
 
 ### `cinna disconnect`
 
-Stop sync, remove `.cinna/` config and generated files (`CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, and the `mutagen.yml` older versions wrote). Workspace files are preserved.
+Stop sync, remove `.cinna/` config and generated files (`CLAUDE.md`, `BUILDING_AGENT.md`, `.mcp.json`, `opencode.json`, and the `mutagen.yml` older versions wrote). Workspace files are preserved. If the sync can't be stopped for certain, nothing is removed and the exit code is 1.
 
 ### `cinna disconnect-all`
 
-Scan the current directory for every cinna workspace (directories containing `.cinna/config.json`), stop each sync session, and delete the directories entirely. Prompts for confirmation and prints a summary of what was removed.
+Scan the current directory for every cinna workspace (directories containing `.cinna/config.json`), stop each sync session, and delete the directories entirely. Prompts for confirmation and prints a summary of what was removed. A directory whose sync can't be stopped for certain is kept, because deleting it would delete the files in the cloud agent too: the command names it, says why, and exits with 1. Directories without a sync session are deleted also when Mutagen is missing.
 
 ### `cinna completion [SHELL] [--install]`
 

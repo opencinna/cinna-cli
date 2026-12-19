@@ -582,17 +582,17 @@ def test_sync_conflicts_empty(mock_load, mock_find, mock_run, runner, workspace_
     assert "No conflicts" in result.output
 
 
-@patch("cinna.main.sync_session.stop")
-def test_disconnect_all_no_workspaces(mock_stop, runner, tmp_path, monkeypatch):
+@patch("cinna.main.sync_session.end_session")
+def test_disconnect_all_no_workspaces(mock_end, runner, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(cli, ["disconnect-all"])
     assert result.exit_code == 0
     assert "No cinna workspaces" in result.output
-    mock_stop.assert_not_called()
+    mock_end.assert_not_called()
 
 
-@patch("cinna.main.sync_session.stop")
-def test_disconnect_all_removes_workspaces(mock_stop, runner, tmp_path, sample_config, monkeypatch):
+@patch("cinna.main.sync_session.end_session")
+def test_disconnect_all_removes_workspaces(mock_end, runner, tmp_path, sample_config, monkeypatch):
     from cinna.config import save_config
 
     ws_a = tmp_path / "agent-a"
@@ -609,7 +609,7 @@ def test_disconnect_all_removes_workspaces(mock_stop, runner, tmp_path, sample_c
     assert result.exit_code == 0
     assert not ws_a.exists()
     assert not ws_b.exists()
-    assert mock_stop.call_count == 2
+    assert mock_end.call_count == 2
 
 
 # ─── sync push / pull / resolve / conflicts (friction B1–B3) ───────────────

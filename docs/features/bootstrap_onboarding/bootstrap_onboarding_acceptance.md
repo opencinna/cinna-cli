@@ -198,6 +198,11 @@ assert the **Expected**, and watch for the **Watch for** failure modes.
 - **Watch for:** a nested-layout agent not detected (config one level down);
   deleting a sibling dir that is **not** a cinna workspace; registry rows surviving
   the directory deletion.
+- **When the stop fails:** repeat with `CINNA_MUTAGEN_BIN` naming a script that refuses
+  `sync terminate` and passes everything else on. Expected: exit 1, the folders, their
+  `.cinna/` and registry rows stay, the last line names them, and `cinna exec ls` still
+  shows every file in the container. Unset the variable and repeat: the folders go, the
+  container keeps its files.
 
 ### 13. completion installs idempotently
 

@@ -121,9 +121,9 @@ without re-cloning.
   removes its registry row, and deletes `.cinna/` plus the CLI-generated files —
   but **preserves the user's `workspace/` files**.
 - `cinna disconnect-all` (from a parent dir) scans child folders for workspaces
-  (handling the nested layout), stops every sync session, removes each registry
-  row, and **deletes the directories entirely** — a heavier, destructive cleanup
-  behind a typed confirmation. Use `cinna agent unsync` for an account-managed
+  (handling the nested layout), stops every sync session, **deletes the directories
+  entirely** and removes each registry row — a heavier, destructive cleanup behind a
+  typed confirmation. Use `cinna agent unsync` for an account-managed
   child (see [Agent Management](../agent_management/agent_management.md)).
 
 ### Driven by another program — no terminal
@@ -195,6 +195,14 @@ described in [Account Workspace](../account_workspace/account_workspace.md).
 - **`disconnect` preserves user files; `disconnect-all` deletes directories.** The
   in-dir teardown is non-destructive to `workspace/`; the bulk teardown is
   explicitly destructive and gated by confirmation.
+- **Nothing is removed while its sync may still be alive.** Deleting a folder under a
+  live session deletes the files in the container too. When Mutagen can't stop the
+  session, or another session covers the folder, both commands keep the folder,
+  `.cinna/` and the registry row, say why and exit 1, so the command can be repeated.
+  `disconnect-all` goes on with the other agents and names what it kept.
+- **Without Mutagen its saved sessions decide.** No session for the agent or the folder:
+  the teardown goes on. One, or files that can't be read: it is kept. A folder whose
+  `.cinna/config.json` can't be read is judged by its path alone, as its agent is unknown.
 - **The registry is the resolver of record.** A row may outlive its folder
   (`list` flags it **missing**); commands that re-write credentials must not drop
   another concern's state (e.g. a sync re-upsert preserves a linked agent's git
@@ -229,7 +237,7 @@ Refresh path: `cinna set-token` → `bootstrap.run_set_token()` → same exchang
 Inspect path: `cinna list` / `cinna status` → read `~/.cinna/agents.json` / `.cinna/config.json`
 → probe `/sync-runtime` → render token + sync state.
 
-Teardown path: `cinna disconnect` → `sync_session.stop()` + `remove_agent_registry()`
+Teardown path: `cinna disconnect` → `sync_session.end_session()` + `remove_agent_registry()`
 + `bootstrap.remove_workspace_artifacts()` → keep `workspace/`.
 
 Error path (every command): body raises `CinnaExit` / `ClickException` / transport error

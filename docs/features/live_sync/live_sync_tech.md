@@ -144,7 +144,12 @@ child via `--agent`).
   `dashboards.flush_local_changes()`.
 - `stop(config)` / `terminate_named(name, config)` — terminate this agent's session /
   an arbitrary named session (the latter for `cinna doctor`, which has no per-agent
-  config). `list_all_sessions(config)` returns the whole daemon inventory.
+  config). `stop()` raises when Mutagen refuses; a missing session is fine.
+- `end_session(config, folder)` — `stop()` with proof, before a caller deletes the config
+  or files: raises `session_active` unless no session of the agent, and none that covers
+  `folder`, is left. When Mutagen gives no answer, `mutagen_names.may_have_session()`
+  reads its saved sessions, and what can't be read counts as a session.
+- `list_all_sessions(config)` returns the whole daemon inventory.
 - `run_foreground(config, workspace_root)` — attaches `src/cinna/sync_tui.py:run_tui()`
   and terminates the session on exit so sync doesn't outlive the TUI.
 

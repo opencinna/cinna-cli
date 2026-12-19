@@ -194,7 +194,7 @@ Related (documented here as integration points): `cinna agent sync` →
   agent is already synced there, `mint_agent_token`, then the standard bootstrap
   path (`config_from_payload` → `prepare_git_layout` → `persist_config` →
   `provision_workspace` → `_maybe_autolink`).
-- `src/cinna/account.py:run_agent_unsync()` — `sync_session.stop` → best-effort
+- `src/cinna/account.py:run_agent_unsync()` — `sync_session.end_session` → best-effort
   `AccountClient.revoke_child_token` → `remove_agent_registry` +
   `remove_workspace_artifacts` (keeps user files).
 - `src/cinna/account.py:run_login()` / `_device_login()` /

@@ -48,7 +48,7 @@ it serves — is shown up front on every run.
 
 import logging
 import platform as _platform
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -195,10 +195,14 @@ def _make_stale_fix(
 ) -> Callable[[], str]:
     def apply() -> str:
         msgs: list[str] = []
-        if sessions_to_kill and all(
-            [sync_session.terminate_named(i, cfg) for i in sessions_to_kill]
-        ):
+        if sessions_to_kill:
+            if not all([sync_session.terminate_named(i, cfg) for i in sessions_to_kill]):
+                raise click.ClickException(
+                    "mutagen could not terminate its session, so the registry entry stays"
+                )
             msgs.append("session terminated")
+        # There may be one that the scan could not see.
+        sync_session.end_session(replace(cfg, agent_id=agent_id))
         remove_agent_registry(agent_id)
         msgs.append("registry entry removed")
         return ", ".join(msgs)

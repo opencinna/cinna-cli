@@ -133,8 +133,14 @@ def test_doctor_does_not_blame_mutagen_for_another_failure(monkeypatch):
 def test_disconnect_works_without_mutagen(no_mutagen, here):
     result = _run("disconnect", input="y\n")
     assert result.exit_code == 0
-    assert "".join(no_mutagen.split()) in "".join(result.output.split())
     assert not (here / ".cinna").exists()
+
+
+def test_disconnect_keeps_the_config_of_a_saved_session(no_mutagen, here, saved_session):
+    result = _run("disconnect", input="y\n")
+    assert result.exit_code == 1
+    assert "".join(no_mutagen.split()) in "".join(result.output.split())
+    assert (here / ".cinna" / "config.json").exists()
 
 
 def test_disconnect_all_works_without_mutagen(no_mutagen, sample_config, tmp_path, monkeypatch):
@@ -143,7 +149,19 @@ def test_disconnect_all_works_without_mutagen(no_mutagen, sample_config, tmp_pat
     monkeypatch.chdir(agent.parent)
     result = _run("disconnect-all", input="y\n")
     assert result.exit_code == 0, result.output
-    assert "failed" in result.output and not agent.exists()
+    assert "failed" not in result.output and not agent.exists()
+
+
+def test_disconnect_all_keeps_a_folder_with_a_saved_session(
+    no_mutagen, sample_config, tmp_path, monkeypatch, saved_session
+):
+    agent = tmp_path / "agents" / "one"
+    save_config(sample_config, agent)
+    monkeypatch.chdir(agent.parent)
+    result = _run("disconnect-all", input="y\n")
+    assert result.exit_code == 1
+    assert "".join(no_mutagen.split()) in "".join(result.output.split())
+    assert (agent / ".cinna" / "config.json").exists()
 
 
 def test_list_works_without_mutagen(no_mutagen, here):
